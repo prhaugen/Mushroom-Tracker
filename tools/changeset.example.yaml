@@ -1,0 +1,27 @@
+# Example change set for tools/apply_changeset.py (made-up ids, no real data).
+# Dry run first:  python tools/apply_changeset.py tools/changeset.example.yaml --dry-run
+id: 2026-01-01-example-roadmap-removal
+approval: A-0000          # the approvals.md line Paul said yes to
+author: tracker-dev
+created: 2026-01-01
+description: Remove the default roadmap milestones and stop init_db() re-seeding them.
+schema_version: "2"       # optional; refused if the DB is on another version
+ops:
+  - op: delete
+    table: roadmap_milestones
+    all: true             # only delete may use all: true; otherwise give where:
+    expect_rows: 21
+  - op: upsert            # insert, or update on primary-key conflict
+    table: _meta
+    values: {key: roadmap_seeded, value: "1"}
+    expect_rows: 1
+  # Other shapes:
+  # - op: update
+  #   table: batches
+  #   where: {id: 1}
+  #   values: {status: done}
+  #   expect_rows: 1
+  # - op: insert
+  #   table: _meta
+  #   values: {key: example_key, value: "x"}
+  #   expect_rows: 1

@@ -847,9 +847,13 @@ def init_db():
     c.execute("""CREATE INDEX IF NOT EXISTS idx_flushes_harvest_date
                  ON flushes(harvest_date)""")
 
-    # Seed roadmap milestones on first run
-    if c.execute("SELECT COUNT(*) FROM roadmap_milestones").fetchone()[0] == 0:
+    # Seed roadmap milestones only on a fresh install. Once _meta has
+    # 'roadmap_seeded', never re-seed, even if the table is emptied. A DB that
+    # already has rows but no flag is left alone (the flag comes from a change set).
+    seeded = c.execute("SELECT 1 FROM _meta WHERE key='roadmap_seeded'").fetchone()
+    if not seeded and c.execute("SELECT COUNT(*) FROM roadmap_milestones").fetchone()[0] == 0:
         _seed_roadmap(c)
+        c.execute("INSERT OR REPLACE INTO _meta VALUES ('roadmap_seeded','1')")
 
     conn.commit()
 
