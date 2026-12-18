@@ -1,0 +1,31 @@
+{
+  "env": {"MUSHROOM_OPS_DIR": "C:/Users/engin/OneDrive/MushroomOps"},
+  "model": "opus",
+  "permissions": {
+    "additionalDirectories": ["C:/Users/engin/OneDrive/MushroomOps"],
+    "deny": ["Edit(/mushroom_data.db)"],
+    "ask": [
+      "Bash(C:/Users/engin/AppData/Local/Python/bin/python.exe tools/apply_changeset.py *)",
+      "Bash(git push *)",
+      "Bash(pio run *upload*)",
+      "Bash(arduino-cli upload *)",
+      "Bash(esptool *)",
+      "Bash(esptool.py *)",
+      "Bash(mpremote *)",
+      "Edit(/CLAUDE.md)",
+      "Edit(/.claude/agents/**)",
+      "Edit(/.claude/skills/**)",
+      "Edit(/.claude/settings.json)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Write|Edit",
+        "hooks": [
+          {"type": "command", "command": "C:/Users/engin/AppData/Local/Python/bin/python.exe \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard.py\""}
+        ]
+      }
+    ]
+  }
+}
