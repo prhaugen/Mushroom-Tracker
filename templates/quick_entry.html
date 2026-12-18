@@ -1,0 +1,158 @@
+{% extends "base.html" %}
+{% block title %}Quick entry — Mushroom Tracker{% endblock %}
+{% block content %}
+<style>
+.q-wrap{max-width:560px;margin:0 auto}
+.q-card{background:var(--card);border:1px solid var(--border);border-radius:12px;margin-bottom:14px;overflow:hidden}
+.q-card>summary{list-style:none;cursor:pointer;padding:18px 18px;font-size:19px;font-weight:700;
+  display:flex;justify-content:space-between;align-items:center;min-height:60px}
+.q-card>summary::-webkit-details-marker{display:none}
+.q-card>summary::after{content:"+";font-size:24px;color:var(--text-muted)}
+.q-card[open]>summary::after{content:"\2212"}
+.q-body{padding:0 18px 18px}
+.q-body label{display:block;font-size:14px;color:var(--text-muted);margin:14px 0 6px}
+.q-body select,.q-body input[type=number],.q-body input[type=date],.q-body input[type=text],.q-body textarea{
+  width:100%;font-size:18px;min-height:52px;padding:10px 12px;border-radius:10px;
+  background:var(--surface);color:var(--text);border:1px solid var(--border);font-family:inherit}
+.q-body textarea{min-height:80px}
+.q-body input[type=file]{font-size:16px;width:100%;padding:10px 0;color:var(--text)}
+.q-seg{display:flex;gap:8px}
+.q-seg label{flex:1;margin:0}
+.q-seg input{position:absolute;opacity:0;pointer-events:none}
+.q-seg span{display:flex;align-items:center;justify-content:center;min-height:52px;border-radius:10px;
+  border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:17px;font-weight:600}
+.q-seg input:checked+span{background:var(--green-bg);border-color:var(--green);color:var(--green)}
+.q-seg input:focus-visible+span{outline:2px solid var(--green)}
+.q-row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.q-save{width:100%;min-height:58px;margin-top:18px;font-size:19px;font-weight:700;border:none;border-radius:12px;
+  background:var(--green);color:#0c0a08;cursor:pointer}
+.q-error{background:var(--red-bg);border:1px solid var(--red-border);color:var(--red);
+  padding:14px 16px;border-radius:10px;margin-bottom:14px;font-size:16px}
+.q-hint{font-size:13px;color:var(--text-muted);margin-top:6px}
+.q-links{display:flex;justify-content:space-between;font-size:14px;margin-top:8px}
+.q-links a{color:var(--text-muted)}
+</style>
+
+<div class="q-wrap">
+  <div class="page-title" style="margin-bottom:12px">Quick entry</div>
+
+  {% if error %}<div class="q-error" role="alert">{{ error }} Nothing was saved.</div>{% endif %}
+
+  {# ── New block ── #}
+  <details class="q-card" {% if active in (None, '', 'block') %}open{% endif %}>
+    <summary>New block</summary>
+    <form class="q-body" method="post" action="{{ url_for('quick.quick_save', action='block') }}">
+      <input type="hidden" name="form_token" value="{{ tokens.block }}">
+      <label for="q-code">Species</label>
+      <select id="q-code" name="code" required>
+        <option value="">Pick…</option>
+        {% for code, name, _sp in codes %}
+        <option value="{{ code }}" {% if form.get('code') == code %}selected{% endif %}>
+          {{ code }} · {{ name }} (next {{ next_labels[code] }})</option>
+        {% endfor %}
+      </select>
+
+      <label>Source</label>
+      <div class="q-seg">
+        <label><input type="radio" name="sourcing" value="own" required
+               {% if form.get('sourcing') == 'own' %}checked{% endif %}><span>Own</span></label>
+        <label><input type="radio" name="sourcing" value="bought"
+               {% if form.get('sourcing') == 'bought' %}checked{% endif %}><span>Bought</span></label>
+      </div>
+
+      <div class="q-row">
+        <div>
+          <label for="q-wet">Wet weight (g each)</label>
+          <input id="q-wet" type="number" name="wet_weight_g" inputmode="decimal" step="any" min="1" max="20000"
+                 value="{{ form.get('wet_weight_g', '') }}" required>
+        </div>
+        <div>
+          <label for="q-count">How many</label>
+          <input id="q-count" type="number" name="count" inputmode="numeric" min="1" max="{{ max_count }}"
+                 value="{{ form.get('count', 1) }}">
+        </div>
+      </div>
+
+      <label for="q-chamber">Tent / chamber</label>
+      <select id="q-chamber" name="chamber_id" required>
+        {% for ch in chambers %}
+        <option value="{{ ch.id }}" {% if form.get('chamber_id')|string == ch.id|string %}selected{% endif %}>{{ ch.name }}</option>
+        {% endfor %}
+      </select>
+      {% if not chambers %}<div class="q-hint">No chambers yet. Add one under Chambers first.</div>{% endif %}
+
+      <label for="q-bdate">Date</label>
+      <input id="q-bdate" type="date" name="date" value="{{ form.get('date') or today }}">
+
+      <button class="q-save" type="submit">Save block</button>
+    </form>
+  </details>
+
+  {# ── Harvest ── #}
+  <details class="q-card" {% if active == 'harvest' %}open{% endif %}>
+    <summary>Harvest</summary>
+    <form class="q-body" method="post" action="{{ url_for('quick.quick_save', action='harvest') }}">
+      <input type="hidden" name="form_token" value="{{ tokens.harvest }}">
+      <label for="q-hbatch">Block</label>
+      <select id="q-hbatch" name="batch_id" required>
+        <option value="">Pick…</option>
+        {% for b in open_batches %}
+        <option value="{{ b.id }}" {% if form.get('batch_id')|string == b.id|string %}selected{% endif %}>
+          {{ b.label }} · {{ b.species }} · {{ b.status }}{% if b.chamber_name %} · {{ b.chamber_name }}{% endif %} (flush #{{ (b.total_flushes or 0) + 1 }})</option>
+        {% endfor %}
+      </select>
+
+      <label for="q-hg">Weight (g)</label>
+      <input id="q-hg" type="number" name="weight_g" inputmode="decimal" step="any" min="1" max="20000"
+             value="{{ form.get('weight_g', '') }}" required>
+
+      <label for="q-hdate">Harvest date</label>
+      <input id="q-hdate" type="date" name="harvest_date" value="{{ form.get('harvest_date') or today }}">
+
+      <button class="q-save" type="submit">Save harvest</button>
+    </form>
+  </details>
+
+  {# ── Block ended ── #}
+  <details class="q-card" {% if active == 'end' %}open{% endif %}>
+    <summary>Block ended</summary>
+    <form class="q-body" method="post" enctype="multipart/form-data"
+          action="{{ url_for('quick.quick_save', action='end') }}">
+      <input type="hidden" name="form_token" value="{{ tokens.end }}">
+      <label for="q-ebatch">Block</label>
+      <select id="q-ebatch" name="batch_id" required>
+        <option value="">Pick…</option>
+        {% for b in open_batches %}
+        <option value="{{ b.id }}" {% if form.get('batch_id')|string == b.id|string %}selected{% endif %}>
+          {{ b.label }} · {{ b.species }} · {{ b.status }}{% if b.chamber_name %} · {{ b.chamber_name }}{% endif %}</option>
+        {% endfor %}
+      </select>
+
+      <label>Outcome</label>
+      <div class="q-seg">
+        {% for val, text in [('done','Done'), ('contaminated','Contam.'), ('aborted','Tossed')] %}
+        <label><input type="radio" name="outcome" value="{{ val }}" required
+               {% if form.get('outcome') == val %}checked{% endif %}><span>{{ text }}</span></label>
+        {% endfor %}
+      </div>
+
+      <label for="q-note">Note (optional)</label>
+      <textarea id="q-note" name="note" placeholder="green patch on top">{{ form.get('note', '') }}</textarea>
+
+      <label for="q-photo">Photo (optional)</label>
+      {% if photos_enabled %}
+      <input id="q-photo" type="file" name="photo" accept="image/*">
+      {% else %}
+      <div class="q-hint">Photos are off: MUSHROOM_OPS_DIR is not set on the server.</div>
+      {% endif %}
+
+      <button class="q-save" type="submit">Save</button>
+    </form>
+  </details>
+
+  <div class="q-links">
+    <a href="{{ url_for('batches') }}">All batches</a>
+    <a href="{{ url_for('quick.quick_log') }}">Entry log</a>
+  </div>
+</div>
+{% endblock %}

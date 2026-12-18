@@ -33,7 +33,7 @@ try:
 except ImportError:
     RICH = False
 
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"  # 3: entry_log table, batches.wet_weight_g (B-005 quick entry)
 STATUSES    = ["colonizing","colonized","pinning","fruiting","resting","done","contaminated","aborted"]
 LIFECYCLE   = ["colonizing","colonized","pinning","fruiting","resting"]
 SPAWN_TYPES = ["grain","sawdust","plug","liquid_culture","agar","other"]
@@ -847,6 +847,26 @@ def init_db():
     c.execute("""CREATE INDEX IF NOT EXISTS idx_flushes_harvest_date
                  ON flushes(harvest_date)""")
 
+    # Schema 3 (B-005 quick entry): entry_log, one row per save, reviewed weekly;
+    # form_token is UNIQUE so a double submit writes nothing. Plus wet weight.
+    c.execute("""CREATE TABLE IF NOT EXISTS entry_log (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        logged_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+        action       TEXT NOT NULL,
+        batch_label  TEXT,
+        values_json  TEXT NOT NULL,
+        row_ids_json TEXT NOT NULL,
+        source       TEXT NOT NULL DEFAULT 'quick',
+        reviewed_at  TEXT,
+        form_token   TEXT
+    )""")
+    if "form_token" not in {r[1] for r in c.execute("PRAGMA table_info(entry_log)")}:
+        c.execute("ALTER TABLE entry_log ADD COLUMN form_token TEXT")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_entry_log_logged_at ON entry_log(logged_at)")
+    c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_entry_log_form_token ON entry_log(form_token)")
+    if "wet_weight_g" not in {r[1] for r in c.execute("PRAGMA table_info(batches)")}:
+        c.execute("ALTER TABLE batches ADD COLUMN wet_weight_g REAL")
+
     # Seed roadmap milestones only on a fresh install. Once _meta has
     # 'roadmap_seeded', never re-seed, even if the table is emptied. A DB that
     # already has rows but no flag is left alone (the flag comes from a change set).
@@ -861,6 +881,10 @@ def init_db():
     if not version:
         _migrate_v1(conn, c)
         c.execute("INSERT OR REPLACE INTO _meta VALUES ('schema_version',?)", (SCHEMA_VERSION,))
+        conn.commit()
+    elif version[0].isdigit() and int(version[0]) < int(SCHEMA_VERSION):
+        # Additive migrations above have run; record the new version (never downgrade).
+        c.execute("UPDATE _meta SET value=? WHERE key='schema_version'", (SCHEMA_VERSION,))
         conn.commit()
 
     conn.close()

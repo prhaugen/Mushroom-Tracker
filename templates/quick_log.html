@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Entry log — Mushroom Tracker{% endblock %}
+{% block content %}
+<style>
+.ql-item{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:10px}
+.ql-head{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:15px}
+.ql-head b{color:var(--text)}
+.ql-meta{font-size:12px;color:var(--text-muted)}
+.ql-vals{font-size:13px;color:var(--text-muted);margin-top:6px;word-break:break-word}
+.ql-days a{margin-right:10px;color:var(--text-muted)}
+</style>
+<div style="max-width:760px;margin:0 auto">
+  <div class="page-head-row">
+    <div class="page-head">
+      <div class="page-title">Entry log</div>
+      <div class="page-sub">Quick-entry saves in the last {{ days }} days, newest first. Read-only; fixes go through a change set.</div>
+    </div>
+    <a href="{{ url_for('quick.quick') }}" class="btn btn-ghost btn-sm">Quick entry</a>
+  </div>
+  <div class="ql-days" style="margin-bottom:12px;font-size:13px">
+    {% for d in (7, 14, 30, 90) %}<a href="{{ url_for('quick.quick_log', days=d) }}">{{ d }} days</a>{% endfor %}
+  </div>
+  {% for e in entries %}
+  <div class="ql-item">
+    <div class="ql-head">
+      <span><b>{{ e.batch_label or '—' }}</b> · {{ e.action }}</span>
+      <span class="ql-meta">#{{ e.id }} · {{ e.logged_at }}{% if e.reviewed_at %} · reviewed {{ e.reviewed_at }}{% endif %}</span>
+    </div>
+    <div class="ql-vals">
+      {% for k, v in e['values'].items() %}{% if v is not none %}{{ k }}={{ v }}{% if not loop.last %}; {% endif %}{% endif %}{% endfor %}
+    </div>
+    <div class="ql-meta">rows: {% for t, ids in e.row_ids.items() %}{{ t }} {{ ids|join(',') }}{% if not loop.last %} · {% endif %}{% endfor %}</div>
+  </div>
+  {% else %}
+  <div class="ql-meta">No entries in this window.</div>
+  {% endfor %}
+</div>
+{% endblock %}

@@ -28,6 +28,8 @@ from mushroom_tracker import (init_db, bio_efficiency,
 
 app = Flask(__name__)
 app.secret_key = 'sgfc-mushroom-v2-2026'
+from quick_entry import bp as _quick_bp  # B-005 quick entry
+app.register_blueprint(_quick_bp)
 
 _SPECIES_DEFAULTS = {
     sp: {
