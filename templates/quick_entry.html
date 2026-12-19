@@ -79,7 +79,7 @@
         <option value="{{ ch.id }}" {% if form.get('chamber_id')|string == ch.id|string %}selected{% endif %}>{{ ch.name }}</option>
         {% endfor %}
       </select>
-      {% if not chambers %}<div class="q-hint">No chambers yet. Add one under Chambers first.</div>{% endif %}
+      {% if not chambers %}<div class="q-hint">No active chambers. Add one (or clear a Retired date) under Chambers first.</div>{% endif %}
 
       <label for="q-bdate">Date</label>
       <input id="q-bdate" type="date" name="date" value="{{ form.get('date') or today }}">

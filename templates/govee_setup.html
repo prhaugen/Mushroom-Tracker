@@ -58,7 +58,7 @@
                 <option value="ambient" {{ 'selected' if dev.is_ambient }}>Ambient (no chamber)</option>
                 {% for ch in chambers %}
                 <option value="{{ ch.id }}" {{ 'selected' if dev.chamber_id == ch.id }}>
-                  {{ ch.name }}
+                  {{ ch.name }}{% if ch.retired_at %} (retired){% endif %}
                 </option>
                 {% endfor %}
               </select>

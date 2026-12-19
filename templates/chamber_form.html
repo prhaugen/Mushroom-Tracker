@@ -50,6 +50,13 @@
         <label>Notes (optional)</label>
         <textarea name="notes">{{ chamber.notes or '' if chamber else '' }}</textarea>
       </div>
+      {% if chamber %}
+      <div class="fg">
+        <label>Retired (optional)</label>
+        <input type="date" name="retired_at" value="{{ chamber.retired_at or '' }}">
+        <span class="form-hint">Set to hide it from the dashboard and new batches; history stays. Clear to bring it back.</span>
+      </div>
+      {% endif %}
     </div>
     <div class="form-actions">
       <button type="submit" class="btn btn-primary">{{ 'Save Changes' if chamber else 'Add Chamber' }}</button>

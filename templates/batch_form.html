@@ -97,7 +97,7 @@
             {% for ch in all_chambers %}
             <option value="{{ ch.id }}"
               {{ 'selected' if (editing and batch.chamber_id == ch.id) or (not editing and ch.id == chamber.id) }}>
-              {{ ch.name }}{% if ch.chamber_type %} ({{ ch.chamber_type }}){% endif %}
+              {{ ch.name }}{% if ch.chamber_type %} ({{ ch.chamber_type }}){% endif %}{% if ch.retired_at %} (retired){% endif %}
             </option>
             {% endfor %}
           </select>
@@ -108,16 +108,22 @@
           <select name="colonization_chamber_id">
             <option value="">— same as fruiting chamber —</option>
             {% for ch in all_chambers %}
-            {% if ch.id != chamber.id %}
+            {# B-009: on add, hide the default fruiting chamber; on edit list every
+               chamber so an existing colonization chamber is never dropped. #}
+            {% if editing or ch.id != chamber.id %}
             <option value="{{ ch.id }}"
               {{ 'selected' if editing and batch.colonization_chamber_id == ch.id }}>
-              {{ ch.name }}{% if ch.chamber_type %} ({{ ch.chamber_type }}){% endif %}
+              {{ ch.name }}{% if ch.chamber_type %} ({{ ch.chamber_type }}){% endif %}{% if ch.retired_at %} (retired){% endif %}
             </option>
             {% endif %}
             {% endfor %}
           </select>
           <span class="form-hint">If colonization happened in a different setup (e.g. incubation chamber, SAB)</span>
         </div>
+        {% elif editing %}
+        {# B-009: one chamber on the list: keep the batch where it is. #}
+        <input type="hidden" name="chamber_id" value="{{ batch.chamber_id or chamber.id }}">
+        <input type="hidden" name="colonization_chamber_id" value="{{ batch.colonization_chamber_id or '' }}">
         {% else %}
         <input type="hidden" name="chamber_id" value="{{ chamber.id }}">
         {% endif %}

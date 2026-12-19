@@ -287,6 +287,8 @@ def add_blocks(conn, form):
     chamber = conn.execute("SELECT * FROM chambers WHERE id=?", (chamber_id,)).fetchone()
     if not chamber:
         raise EntryError("Pick a tent / chamber.")
+    if _mt.is_retired(chamber):  # B-009
+        raise EntryError(f"{chamber['name']} is retired; pick an active tent / chamber.")
     sourcing = form.get("sourcing")
     if sourcing not in ("own", "bought"):
         raise EntryError("Pick own or bought.")
@@ -430,7 +432,7 @@ def end_block(conn, form, photo=None):
 def _page(status=200, error=None, active=None, form=None):
     conn = _connect()
     try:
-        chambers = conn.execute("SELECT id, name FROM chambers ORDER BY id").fetchall()
+        chambers = _mt.active_chambers(conn, "id, name")  # B-009: no retired chambers
         open_batches = conn.execute(f"""
             SELECT b.id, b.label, b.species, b.status, b.total_flushes, c.name AS chamber_name
             FROM batches b LEFT JOIN chambers c ON b.chamber_id=c.id

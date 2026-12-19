@@ -24,7 +24,8 @@ from mushroom_tracker import (init_db, bio_efficiency,
                                STATUSES, LIFECYCLE, SPAWN_TYPES,
                                STERIL_METHODS, DESTINATIONS, CHAMBER_TYPES, CUT_TYPES,
                                SPECIES, next_batch_label, get_all_species,
-                               get_substrate_other_options, get_spawn_source_options)
+                               get_substrate_other_options, get_spawn_source_options,
+                               active_chambers, default_chamber, is_retired)
 
 app = Flask(__name__)
 app.secret_key = 'sgfc-mushroom-v2-2026'
@@ -147,8 +148,9 @@ def time_ago(ts_str):
 
 
 def get_primary_chamber():
+    """First active chamber, else any chamber (B-009), else None."""
     conn = get_db()
-    ch = conn.execute("SELECT * FROM chambers ORDER BY id LIMIT 1").fetchone()
+    ch = default_chamber(conn)
     conn.close()
     return ch
 
@@ -185,12 +187,19 @@ def _redir_harvest(bid): return redirect(url_for('flush_add', batch_id=bid))
 def dashboard():
     init_db()
     conn = get_db()
-    all_chambers = [dict(c) for c in conn.execute("SELECT * FROM chambers").fetchall()]
-    if not all_chambers:
-        conn.close(); return redirect(url_for('setup'))
-
+    # B-009: pills list active chambers only. An explicit ?chamber_id= of a
+    # retired chamber still renders (history), it just isn't offered as a pill.
+    all_chambers = [dict(c) for c in active_chambers(conn)]
     requested_id = request.args.get('chamber_id', type=int)
-    chamber = next((c for c in all_chambers if c['id'] == requested_id), all_chambers[0])
+    chamber = None
+    if requested_id is not None:
+        row = conn.execute("SELECT * FROM chambers WHERE id=?", (requested_id,)).fetchone()
+        chamber = dict(row) if row else None
+    if chamber is None:
+        row = default_chamber(conn)
+        if row is None:
+            conn.close(); return redirect(url_for('setup'))
+        chamber = dict(row)
 
     latest_env = conn.execute(
         "SELECT * FROM environment_logs WHERE chamber_id=? ORDER BY logged_at DESC LIMIT 1",
@@ -296,7 +305,7 @@ def chamber_suggest():
     hum_lo,  hum_hi  = sp_prefs['fruiting_humidity_rh']
 
     conn = get_db()
-    chambers = conn.execute("SELECT * FROM chambers ORDER BY id").fetchall()
+    chambers = active_chambers(conn)  # B-009: only suggest chambers that can take new work
 
     chamber_info = []
     for ch in chambers:
@@ -418,7 +427,7 @@ def batch_add():
     conn = get_db()
     chamber = get_primary_chamber()
     if not chamber: conn.close(); return redirect(url_for('setup'))
-    all_chambers = conn.execute("SELECT * FROM chambers ORDER BY id").fetchall()
+    all_chambers = active_chambers(conn) or [chamber]  # B-009: no retired chambers for new work
     all_substrate_batches = _substrate_batches_with_count(conn)
     all_vendors = _get_vendors(conn)
     all_grain_jars = conn.execute(
@@ -442,6 +451,12 @@ def batch_add():
         if spawn_source:
             conn.execute("INSERT OR IGNORE INTO custom_spawn_source(value) VALUES(?)", (spawn_source,))
         fruiting_chamber_id = int(f['chamber_id']) if f.get('chamber_id') else chamber['id']
+        colon_id = int(f['colonization_chamber_id']) if f.get('colonization_chamber_id') else None
+        allowed = {ch['id'] for ch in all_chambers}
+        if fruiting_chamber_id not in allowed or (colon_id is not None and colon_id not in allowed):
+            conn.close()
+            flash('That chamber is retired or missing; pick an active one.', 'error')
+            return redirect(url_for('batch_add'))
         conn.execute("""INSERT INTO batches
             (chamber_id,colonization_chamber_id,label,species,strain,
              target_temp_f,target_humidity_rh,
@@ -2057,8 +2072,9 @@ def env_history():
     if not all_chambers:
         conn.close(); return redirect(url_for('setup'))
 
+    # B-009: every chamber stays selectable (history); the default skips retired ones.
     requested_id = request.args.get('chamber_id', type=int)
-    chamber = next((c for c in all_chambers if c['id'] == requested_id), None) or all_chambers[0]
+    chamber = next((c for c in all_chambers if c['id'] == requested_id), None) or default_chamber(conn)
 
     now = datetime.now()
     default_start = (now - timedelta(hours=24)).strftime('%Y-%m-%dT%H:%M')
@@ -2788,6 +2804,7 @@ def chambers_list():
         "AND chamber_id IS NOT NULL GROUP BY chamber_id"
     ).fetchall()}
     conn.close()
+    # All chambers are listed (history); the template marks retired ones.
     return render_template('chambers_list.html', chambers=chambers,
                            batch_counts=batch_counts, chamber_types=CHAMBER_TYPES)
 
@@ -2821,14 +2838,22 @@ def chamber_edit(chamber_id):
         return redirect(url_for('chambers_list'))
     if request.method == 'POST':
         f = request.form
+        retired_at = (f.get('retired_at') or '').strip() or None  # B-009: blank = active
+        if retired_at:
+            try:
+                retired_at = date.fromisoformat(retired_at).isoformat()
+            except ValueError:
+                conn.close(); flash('Retired date must be YYYY-MM-DD.', 'error')
+                return redirect(url_for('chamber_edit', chamber_id=chamber_id))
         conn.execute(
-            "UPDATE chambers SET name=?,location=?,chamber_type=?,target_temp_f=?,target_humidity_rh=?,notes=? WHERE id=?",
+            "UPDATE chambers SET name=?,location=?,chamber_type=?,target_temp_f=?,target_humidity_rh=?,notes=?,retired_at=? WHERE id=?",
             (f.get('name') or chamber['name'],
              f.get('location') or None,
              f.get('chamber_type') or None,
              float(f.get('target_temp') or 72),
              float(f.get('target_humidity') or 90),
              f.get('notes') or None,
+             retired_at,
              chamber_id))
         conn.commit(); conn.close()
         flash('Chamber updated.', 'success')
@@ -2854,7 +2879,11 @@ def batch_edit(batch_id):
         conn.close(); flash('Batch not found.','error')
         return redirect(url_for('batches'))
     chamber = get_primary_chamber()
-    all_chambers = conn.execute("SELECT * FROM chambers ORDER BY id").fetchall()
+    # B-009: active chambers plus whatever chamber(s) this batch is already in,
+    # so a batch in a retired chamber can still be edited without moving it.
+    current_ids = {batch['chamber_id'], batch['colonization_chamber_id']} - {None}
+    all_chambers = [ch for ch in conn.execute("SELECT * FROM chambers ORDER BY id").fetchall()
+                    if not is_retired(ch) or ch['id'] in current_ids]
     all_substrate_batches = _substrate_batches_with_count(conn)
     all_vendors = _get_vendors(conn)
     all_grain_jars = conn.execute(
@@ -2864,6 +2893,13 @@ def batch_edit(batch_id):
     ).fetchall()
     if request.method == 'POST':
         f = request.form
+        edit_chamber_id = int(f['chamber_id']) if f.get('chamber_id') else batch['chamber_id']
+        edit_colon_id = int(f['colonization_chamber_id']) if f.get('colonization_chamber_id') else None
+        allowed = {ch['id'] for ch in all_chambers}
+        if edit_chamber_id not in allowed | {None} or (edit_colon_id is not None and edit_colon_id not in allowed):
+            conn.close()
+            flash('That chamber is retired or missing; pick an active one.', 'error')
+            return redirect(url_for('batch_edit', batch_id=batch_id))
         species = f.get('species_custom','').strip() if f.get('species') == '__other__' else f.get('species','')
         if f.get('species') == '__other__' and species:
             conn.execute("INSERT OR IGNORE INTO custom_species(name) VALUES(?)", (species,))
@@ -2873,7 +2909,6 @@ def batch_edit(batch_id):
         spawn_source = f.get('spawn_source', '').strip() or None
         if spawn_source:
             conn.execute("INSERT OR IGNORE INTO custom_spawn_source(value) VALUES(?)", (spawn_source,))
-        edit_chamber_id = int(f['chamber_id']) if f.get('chamber_id') else batch['chamber_id']
         conn.execute("""UPDATE batches SET
             chamber_id=?,label=?,species=?,strain=?,
             colonization_chamber_id=?,
@@ -2887,7 +2922,7 @@ def batch_edit(batch_id):
             WHERE id=?""",
             (edit_chamber_id,
              f['label'], species, f.get('strain') or None,
-             int(f['colonization_chamber_id']) if f.get('colonization_chamber_id') else None,
+             edit_colon_id,
              float(f.get('target_temp') or 72), float(f.get('target_humidity') or 90),
              float(f['dry_weight_g']) if f.get('dry_weight_g') else None,
              float(f['moisture_pct']) if f.get('moisture_pct') else None,
@@ -3778,8 +3813,8 @@ def _check_env_alerts(conn, chamber_id: int, temp_f, humidity_rh, co2_ppm=None):
     if not _get_app_setting('alert_enabled', '0') == '1':
         return
 
-    chamber = conn.execute("SELECT name FROM chambers WHERE id=?", (chamber_id,)).fetchone()
-    if not chamber:
+    chamber = conn.execute("SELECT * FROM chambers WHERE id=?", (chamber_id,)).fetchone()
+    if not chamber or is_retired(chamber):  # B-009: a retired chamber raises no alerts
         return
     chamber_name = chamber['name']
 

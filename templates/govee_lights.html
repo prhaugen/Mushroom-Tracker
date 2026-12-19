@@ -110,7 +110,7 @@
                       style="background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:5px 8px;color:var(--text);font-size:12px;outline:none;min-width:120px">
                 <option value="">— none —</option>
                 {% for ch in chambers %}
-                <option value="{{ ch.id }}" {{ 'selected' if dev.chamber_id == ch.id }}>{{ ch.name }}</option>
+                <option value="{{ ch.id }}" {{ 'selected' if dev.chamber_id == ch.id }}>{{ ch.name }}{% if ch.retired_at %} (retired){% endif %}</option>
                 {% endfor %}
               </select>
             </td>

@@ -19,7 +19,7 @@
   {% for c in all_chambers %}
   <a href="{{ url_for('env_history', chamber_id=c.id) }}"
      style="padding:5px 14px;border-radius:20px;font-size:13px;font-weight:600;text-decoration:none;border:1px solid {{ 'var(--green)' if c.id == chamber.id else 'var(--border)' }};background:{{ 'var(--green-bg)' if c.id == chamber.id else 'var(--surface-2)' }};color:{{ 'var(--green)' if c.id == chamber.id else 'var(--text-muted)' }}">
-    {{ c.name }}
+    {{ c.name }}{% if c.retired_at %} (retired){% endif %}
   </a>
   {% endfor %}
 </div>

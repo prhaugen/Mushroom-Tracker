@@ -26,7 +26,7 @@
     <tbody>
       {% for ch in chambers %}
       <tr>
-        <td><b>{{ ch.name }}</b></td>
+        <td><b>{{ ch.name }}</b>{% if ch.retired_at %} <span style="color:var(--text-muted);font-size:12px">retired {{ ch.retired_at }}</span>{% endif %}</td>
         <td style="color:var(--text-muted)">{{ ch.location or '—' }}</td>
         <td style="color:var(--text-muted)">{{ ch.chamber_type or '—' }}</td>
         <td style="text-align:center">

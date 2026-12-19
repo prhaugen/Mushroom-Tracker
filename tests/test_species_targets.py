@@ -188,13 +188,13 @@ class TestSchema4(QuickEntryBase):
         self.add_batch("OLD-001", status="resting", target_temp_f=65.0, target_humidity_rh=85.0)
         before = query(self.db, "SELECT * FROM batches ORDER BY id")
         init_temp_db(self.db)
-        self.assertEqual(self.version(), "4")
+        self.assertEqual(self.version(), mushroom_tracker.SCHEMA_VERSION)
         self.assertEqual(self.batch_cols()[-2:], list(self.COLS))
         after = query(self.db, "SELECT * FROM batches ORDER BY id")
         self.assertEqual([r[:-2] for r in after], before)
         self.assertEqual([r[-2:] for r in after], [(None, None)])   # old rows stay unknown
         init_temp_db(self.db)                                     # second run changes nothing
-        self.assertEqual(self.version(), "4")
+        self.assertEqual(self.version(), mushroom_tracker.SCHEMA_VERSION)
         self.assertEqual(query(self.db, "SELECT * FROM batches ORDER BY id"), after)
         self.assertEqual(self.batch_cols().count("targets_source"), 1)
 

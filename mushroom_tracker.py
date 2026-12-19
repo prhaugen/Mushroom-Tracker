@@ -33,7 +33,7 @@ try:
 except ImportError:
     RICH = False
 
-SCHEMA_VERSION = "4"  # 3: entry_log, batches.wet_weight_g (B-005); 4: batches.colonization_target_temp_f, targets_source (B-008)
+SCHEMA_VERSION = "5"  # 3: entry_log, batches.wet_weight_g (B-005); 4: batches.colonization_target_temp_f, targets_source (B-008); 5: chambers.retired_at (B-009)
 STATUSES    = ["colonizing","colonized","pinning","fruiting","resting","done","contaminated","aborted"]
 LIFECYCLE   = ["colonizing","colonized","pinning","fruiting","resting"]
 SPAWN_TYPES = ["grain","sawdust","plug","liquid_culture","agar","other"]
@@ -876,6 +876,11 @@ def init_db():
         if col not in _b4_cols:
             c.execute(f"ALTER TABLE batches ADD COLUMN {col} {typedef}")
 
+    # Schema 5 (B-009): chambers.retired_at, an ISO date. NULL = active. A
+    # retired chamber keeps its history but is not offered for new work.
+    if "retired_at" not in {r[1] for r in c.execute("PRAGMA table_info(chambers)")}:
+        c.execute("ALTER TABLE chambers ADD COLUMN retired_at TEXT")
+
     # Seed roadmap milestones only on a fresh install. Once _meta has
     # 'roadmap_seeded', never re-seed, even if the table is emptied. A DB that
     # already has rows but no flag is left alone (the flag comes from a change set).
@@ -1018,8 +1023,38 @@ def cmd_setup(args):
     _ok(f"Chamber '{name}' created.")
 
 
+def _has_retired_col(conn):
+    return "retired_at" in {r[1] for r in conn.execute("PRAGMA table_info(chambers)")}
+
+
+def active_chambers(conn, columns="*"):
+    """Chambers that can take new work (retired_at IS NULL), ordered by id (B-009).
+
+    Use this wherever a chamber is picked for new or current work. History and
+    reporting views should keep listing every chamber.
+    """
+    where = " WHERE retired_at IS NULL" if _has_retired_col(conn) else ""
+    return conn.execute(f"SELECT {columns} FROM chambers{where} ORDER BY id").fetchall()
+
+
+def default_chamber(conn):
+    """First active chamber; falls back to the first chamber of any kind; None if none."""
+    chs = active_chambers(conn)
+    if chs:
+        return chs[0]
+    return conn.execute("SELECT * FROM chambers ORDER BY id LIMIT 1").fetchone()
+
+
+def is_retired(chamber):
+    """True if a chamber row (sqlite3.Row or dict) has a retired_at date."""
+    try:
+        return bool(chamber["retired_at"])
+    except (KeyError, IndexError):
+        return False
+
+
 def _primary_chamber(conn):
-    chs = conn.execute("SELECT * FROM chambers ORDER BY id").fetchall()
+    chs = active_chambers(conn) or conn.execute("SELECT * FROM chambers ORDER BY id").fetchall()
     if not chs: _err("No chambers. Run setup."); sys.exit(1)
     if len(chs) == 1: return chs[0]
     for ch in chs: _info(f"  [{ch['id']}] {ch['name']}")
@@ -1031,7 +1066,7 @@ def _primary_chamber(conn):
 
 def cmd_batch_add(args):
     init_db(); conn = get_db()
-    all_chambers = conn.execute("SELECT * FROM chambers ORDER BY id").fetchall()
+    all_chambers = active_chambers(conn)
     _hdr("Add Batch")
     _info("Fruiting chamber:")
     chamber = _primary_chamber(conn)

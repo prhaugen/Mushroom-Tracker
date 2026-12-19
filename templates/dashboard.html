@@ -3,7 +3,7 @@
 {% block content %}
 <div class="page-head-row">
   <div class="page-head">
-    <div class="page-title">{{ chamber.name }}</div>
+    <div class="page-title">{{ chamber.name }}{% if chamber.retired_at %} <span style="font-size:13px;color:var(--text-muted)">retired {{ chamber.retired_at }}</span>{% endif %}</div>
     <div class="page-sub">{{ chamber.location }} &nbsp;·&nbsp; Target {{ chamber.target_temp_f|int }}F / {{ chamber.target_humidity_rh|int }}% RH</div>
   </div>
   <div class="gap-row">
