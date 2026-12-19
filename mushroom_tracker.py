@@ -575,6 +575,8 @@ def init_db():
         c.execute("ALTER TABLE govee_devices ADD COLUMN power_state INTEGER")
     if "power_state_at" not in existing_gd:
         c.execute("ALTER TABLE govee_devices ADD COLUMN power_state_at TEXT")
+    if "brightness" not in existing_gd:
+        c.execute("ALTER TABLE govee_devices ADD COLUMN brightness INTEGER")
 
     # Light schedules
     c.execute("""CREATE TABLE IF NOT EXISTS light_schedules (

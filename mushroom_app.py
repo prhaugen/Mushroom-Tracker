@@ -3443,6 +3443,33 @@ def govee_toggle(device_id):
     return redirect(request.referrer or url_for('dashboard'))
 
 
+@app.route('/govee/brightness/<device_id>', methods=['POST'])
+def govee_set_brightness(device_id):
+    init_db()
+    api_key = _get_govee_key()
+    if not api_key:
+        flash('GOVEE_API_KEY not set.', 'error')
+        return redirect(request.referrer or url_for('dashboard'))
+    val = request.form.get('brightness', 100, type=int)
+    val = max(1, min(100, val))
+    conn = get_db()
+    dev = conn.execute("SELECT * FROM govee_devices WHERE device_id=?", (device_id,)).fetchone()
+    if not dev:
+        conn.close()
+        flash('Device not found.', 'error')
+        return redirect(request.referrer or url_for('govee_lights'))
+    try:
+        _govee_control(api_key, device_id, dev['sku'], 'brightness', val)
+        conn.execute("UPDATE govee_devices SET brightness=? WHERE device_id=?", (val, device_id))
+        conn.commit()
+        flash(f"Brightness set to {val}% — {dev['device_name']}", 'success')
+    except Exception as e:
+        flash(f"Error setting brightness: {e}", 'error')
+    finally:
+        conn.close()
+    return redirect(request.referrer or url_for('govee_lights'))
+
+
 @app.route('/govee/lights', methods=['GET', 'POST'])
 def govee_lights():
     init_db()
