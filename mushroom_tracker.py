@@ -670,9 +670,6 @@ def init_db():
         created_at              TEXT DEFAULT CURRENT_TIMESTAMP,
         updated_at              TEXT
     )""")
-    if c.execute("SELECT COUNT(*) FROM species_db").fetchone()[0] == 0:
-        _seed_species_db(c)
-
     _sp_cols = {r[1] for r in c.execute("PRAGMA table_info(species_db)")}
 
     # Add description column if missing, then populate from catalog
@@ -708,6 +705,11 @@ def init_db():
     if 'grow_guide_url' not in _sp_cols:
         c.execute("ALTER TABLE species_db ADD COLUMN grow_guide_url TEXT")
 
+    # Seed an empty species_db only after the ALTERs above: the seed writes
+    # description, which a brand-new file gets from the ALTER, not the CREATE.
+    if c.execute("SELECT COUNT(*) FROM species_db").fetchone()[0] == 0:
+        _seed_species_db(c)
+
     # Vendor master list
     c.execute("""CREATE TABLE IF NOT EXISTS vendors (
         id         INTEGER PRIMARY KEY,
@@ -720,16 +722,6 @@ def init_db():
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
     )""")
 
-    # Add vendor_id FK to tables that currently hold vendor as free text
-    for _tbl, _col in [
-        ('expense_logs', 'vendor_id'),
-        ('batches',      'vendor_id'),
-        ('lc_lots',      'vendor_id'),
-    ]:
-        _existing = {r[1] for r in c.execute(f"PRAGMA table_info({_tbl})")}
-        if _col not in _existing:
-            c.execute(f"ALTER TABLE {_tbl} ADD COLUMN {_col} INTEGER REFERENCES vendors(id)")
-
     # Expense logs: money out, optionally linked to a batch
     c.execute("""CREATE TABLE IF NOT EXISTS expense_logs (
         id            INTEGER PRIMARY KEY,
@@ -741,6 +733,17 @@ def init_db():
         notes         TEXT,
         created_at    TEXT DEFAULT CURRENT_TIMESTAMP
     )""")
+
+    # Add vendor_id FK to tables that currently hold vendor as free text
+    # (after the expense_logs CREATE, so a brand-new file can take the ALTER)
+    for _tbl, _col in [
+        ('expense_logs', 'vendor_id'),
+        ('batches',      'vendor_id'),
+        ('lc_lots',      'vendor_id'),
+    ]:
+        _existing = {r[1] for r in c.execute(f"PRAGMA table_info({_tbl})")}
+        if _col not in _existing:
+            c.execute(f"ALTER TABLE {_tbl} ADD COLUMN {_col} INTEGER REFERENCES vendors(id)")
 
     # Labor logs: time spent per session, optionally linked to a batch
     c.execute("""CREATE TABLE IF NOT EXISTS labor_logs (

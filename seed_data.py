@@ -138,6 +138,12 @@ def flush_yields(dw_g, be_pct, n_flushes, degradation):
 # ── Main ───────────────────────────────────────────────────────────────────────
 
 def main():
+    # Create or upgrade the schema first, so a missing sandbox file is rebuilt
+    # from nothing (B-003) instead of failing on "no such table".
+    import mushroom_tracker
+    mushroom_tracker.DB_PATH = DB_PATH
+    mushroom_tracker.init_db()
+
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     cur = conn.cursor()
