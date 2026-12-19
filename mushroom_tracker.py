@@ -1265,11 +1265,16 @@ def cmd_env_log(args):
     active_batch = conn.execute(
         "SELECT * FROM batches WHERE chamber_id=? AND status NOT IN ('retired','aborted','contaminated') ORDER BY id DESC LIMIT 1",
         (chamber["id"],)).fetchone()
+    # B-014: a target may be NULL (no target); show "-" and skip that check.
+    def _tgt(v, unit):
+        return f"{v}{unit}" if v is not None else "-"
     if active_batch:
-        _info(f"Active batch: {active_batch['label']} ({active_batch['species']}) — Targets: {active_batch['target_temp_f']}F | {active_batch['target_humidity_rh']}% RH")
+        _info(f"Active batch: {active_batch['label']} ({active_batch['species']}) — Targets: "
+              f"{_tgt(active_batch['target_temp_f'], 'F')} | {_tgt(active_batch['target_humidity_rh'], '% RH')}")
         target_temp = active_batch["target_temp_f"]
     else:
-        _info(f"Chamber defaults — Targets: {chamber['target_temp_f']}F | {chamber['target_humidity_rh']}% RH")
+        _info(f"Chamber defaults — Targets: {_tgt(chamber['target_temp_f'], 'F')} | "
+              f"{_tgt(chamber['target_humidity_rh'], '% RH')}")
         target_temp = chamber["target_temp_f"]
     phase    = _ask("Phase (colonization/fruiting/ambient)","fruiting")
     temp     = _ask("Temperature F")
@@ -1285,7 +1290,7 @@ def cmd_env_log(args):
                   float(co2) if co2 else None,int(fae) if fae else None,
                   float(light) if light else None,int(misting) if misting else None,notes or None))
     conn.commit(); conn.close()
-    temp_ok = abs(float(temp)-target_temp) <= 3
+    temp_ok = target_temp is None or abs(float(temp)-float(target_temp)) <= 3
     hum_ok  = float(humidity) >= 80
     _ok(f"Logged {float(temp):.1f}F / {float(humidity):.0f}% RH"
         +(" [CHECK TEMP]" if not temp_ok else "")+(" [HUM LOW]" if not hum_ok else ""))

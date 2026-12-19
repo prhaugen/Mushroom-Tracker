@@ -120,7 +120,8 @@
         </thead>
         <tbody id="readingsTbody">
           {% for log in logs %}
-          {% set temp_ok = (log.temp_f - chart_data.target_temp)|abs <= 3 %}
+          {# B-014: no temperature target (NULL) counts as ok, like env_log. #}
+          {% set temp_ok = chart_data.target_temp is none or log.temp_f is none or (log.temp_f - chart_data.target_temp)|abs <= 3 %}
           {% set hum_ok = log.humidity_rh >= 80 %}
           <tr>
             <td class="td-muted td-mono">{{ log.logged_at[:16] }}</td>
@@ -167,19 +168,23 @@ const chartData = {{ chart_data | tojson }};
 const ctx = document.getElementById('envChart').getContext('2d');
 
 // Compute axis ranges that always include the target lines
+// B-014: a NULL target (no target set) is left out of the axis range and draws no line.
 const tempVals = chartData.temp.filter(v => v !== null);
 const humVals  = chartData.humidity.filter(v => v !== null);
+const tgtT = chartData.target_temp, tgtH = chartData.target_humidity;
+const tempRange = tempVals.concat(tgtT === null ? [] : [tgtT]);
+const humRange  = humVals.concat(tgtH === null ? [] : [tgtH]);
 const tempMin = tempVals.length
-  ? Math.floor(Math.min(...tempVals, chartData.target_temp) - 1)
-  : chartData.target_temp - 5;
+  ? Math.floor(Math.min(...tempRange) - 1)
+  : (tgtT === null ? 60 : tgtT - 5);
 const tempMax = tempVals.length
-  ? Math.ceil(Math.max(...tempVals, chartData.target_temp) + 1)
-  : chartData.target_temp + 5;
+  ? Math.ceil(Math.max(...tempRange) + 1)
+  : (tgtT === null ? 80 : tgtT + 5);
 const humMin = humVals.length
-  ? Math.floor(Math.min(...humVals, chartData.target_humidity) - 1)
-  : Math.max(0, chartData.target_humidity - 10);
+  ? Math.floor(Math.min(...humRange) - 1)
+  : (tgtH === null ? 50 : Math.max(0, tgtH - 10));
 const humMax = humVals.length
-  ? Math.min(100, Math.ceil(Math.max(...humVals, chartData.target_humidity) + 1))
+  ? Math.min(100, Math.ceil(Math.max(...humRange) + 1))
   : 100;
 
 const dotR = chartData.labels.length > 100 ? 0 : 3;

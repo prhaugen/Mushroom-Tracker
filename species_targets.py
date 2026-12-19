@@ -35,8 +35,10 @@ there is no column for it.
 species_match_type is 'exact' or 'word' (partial match on a run of words);
 quick entry names the matched entry in its confirmation for 'word' matches.
 
-targets_source values: 'species', 'chamber', 'default' (quick entry and the
-CLI add), 'manual' (/batch/add, and the edit form when the targets change).
+targets_source values: 'species', 'chamber', 'default' (quick-entry move and
+the CLI add), 'manual' (typed on /batch/add, and the edit form when the targets
+change), NULL (no target yet). B-014: /batch/add with both targets blank uses
+'species' / 'chamber' and turns 'default' into NULL (no silent 72 / 90).
 
 Schema 4 adds batches.colonization_target_temp_f REAL and
 batches.targets_source TEXT (both nullable; existing rows stay NULL).

@@ -156,16 +156,17 @@
 
         <div class="fg">
           <label>Target Temperature (F)</label>
-          <input type="number" name="target_temp" id="targetTemp" step="0.5"
-                 oninput="updateTargetHints()"
-                 value="{{ ((batch.target_temp_f if batch.target_temp_f is not none else '') if editing else chamber.target_temp_f) }}">
+          {# B-014: on add, blank unless the species pre-fills it; blank saves species, else chamber, else no target. #}
+          <input type="number" name="target_temp" id="targetTemp" step="0.5" inputmode="decimal"
+                 oninput="updateTargetHints()" {% if not editing %}placeholder="blank = species, else chamber"{% endif %}
+                 value="{{ (batch.target_temp_f if batch.target_temp_f is not none else '') if editing else '' }}">
           <span class="form-hint" id="target-temp-hint">Ideal fruiting temp for this species</span>
         </div>
         <div class="fg">
           <label>Target Humidity (% RH)</label>
-          <input type="number" name="target_humidity" id="targetHum" step="0.5" min="50" max="100"
-                 oninput="updateTargetHints()"
-                 value="{{ ((batch.target_humidity_rh if batch.target_humidity_rh is not none else '') if editing else (chamber.target_humidity_rh if chamber.target_humidity_rh is not none else '')) }}">
+          <input type="number" name="target_humidity" id="targetHum" step="0.5" min="50" max="100" inputmode="decimal"
+                 oninput="updateTargetHints()" {% if not editing %}placeholder="blank = species, else chamber"{% endif %}
+                 value="{{ (batch.target_humidity_rh if batch.target_humidity_rh is not none else '') if editing else '' }}">
           <span class="form-hint" id="target-hum-hint">Ideal RH for this species</span>
         </div>
         {% if not editing %}
@@ -618,11 +619,23 @@ function selectChamber(chamberId) {
   if (sel) sel.value = chamberId;
 }
 
+// B-014: remember what was auto-filled so a species change never leaves another
+// species' numbers behind (they would save as 'manual').
+let autoTargets = null;
 function applySpeciesTargets(species) {
   const defaults = speciesDefaults[species ? species.toLowerCase() : ''];
-  if (!defaults) { updateTargetHints(); return; }
-  document.getElementById('targetTemp').value = defaults.temp;
-  document.getElementById('targetHum').value  = defaults.humidity;
+  const t = document.getElementById('targetTemp'), h = document.getElementById('targetHum');
+  if (!defaults) {
+    if (autoTargets) {
+      if (t.value === String(autoTargets.temp)) t.value = '';
+      if (h.value === String(autoTargets.humidity)) h.value = '';
+      autoTargets = null;
+    }
+    updateTargetHints(); return;
+  }
+  t.value = defaults.temp;
+  h.value = defaults.humidity;
+  autoTargets = {temp: defaults.temp, humidity: defaults.humidity};
   updateTargetHints();
 }
 

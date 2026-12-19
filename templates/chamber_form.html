@@ -40,15 +40,15 @@
       </div>
       <div class="fg">
         <label>Default Target Temperature (°F)</label>
-        <input type="number" name="target_temp" step="0.5"
-               value="{{ chamber.target_temp_f if chamber else 72 }}">
-        <span class="form-hint">Pre-fills new batches — override per batch</span>
+        <input type="number" name="target_temp" step="0.5" inputmode="decimal" placeholder="e.g. 72"
+               value="{{ chamber.target_temp_f if chamber and chamber.target_temp_f is not none else '' }}">
+        <span class="form-hint">Used for new batches when the species has no targets. Blank = no target.</span>
       </div>
       <div class="fg">
         <label>Default Target Humidity (% RH)</label>
-        <input type="number" name="target_humidity" step="0.5"
-               value="{{ (chamber.target_humidity_rh if chamber.target_humidity_rh is not none else '') if chamber else 90 }}">
-        <span class="form-hint">Pre-fills new batches — override per batch</span>
+        <input type="number" name="target_humidity" step="0.5" inputmode="decimal" placeholder="e.g. 90"
+               value="{{ chamber.target_humidity_rh if chamber and chamber.target_humidity_rh is not none else '' }}">
+        <span class="form-hint">Blank = no target (an incubator has none).</span>
       </div>
       <div class="fg full">
         <label>Notes (optional)</label>

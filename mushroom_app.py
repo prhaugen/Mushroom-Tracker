@@ -31,6 +31,7 @@ from mushroom_tracker import (init_db, bio_efficiency,
 app = Flask(__name__)
 app.secret_key = 'sgfc-mushroom-v2-2026'
 from quick_entry import bp as _quick_bp  # B-005 quick entry
+from species_targets import SPECIES_DB_COLUMNS, resolve_targets  # B-014
 app.register_blueprint(_quick_bp)
 
 _SPECIES_DEFAULTS = {
@@ -264,8 +265,8 @@ def setup():
             (request.form.get('name') or 'SGFC-1',
              request.form.get('location') or 'Basement',
              request.form.get('chamber_type') or None,
-             float(request.form.get('target_temp') or 72),
-             float(request.form.get('target_humidity') or 90),
+             _form_float(request.form, 'target_temp'),       # B-014: blank = no target
+             _form_float(request.form, 'target_humidity'),
              request.form.get('notes') or None))
         conn.commit(); conn.close()
         flash('Chamber created — add your first batch to get started.', 'success')
@@ -427,6 +428,49 @@ def batches():
     return render_template('batches.html', batches=active, retired=retired)
 
 
+def _form_float(form, key):
+    """A number from the form, or None when the field is blank (B-014)."""
+    raw = (form.get(key) or '').strip()
+    return float(raw) if raw else None
+
+
+def _same(a, b):
+    return a is not None and b is not None and abs(float(a) - float(b)) < 0.05
+
+
+def _batch_add_targets(conn, form, species, fruiting_chamber_id):
+    """Fruiting targets and targets_source for /batch/add (B-014).
+
+    Blank temperature and humidity: species midpoints, else the chosen fruiting
+    chamber's targets, else NULL (targets_source NULL) -- never a silent 72/90.
+    A colonizing block posted with no fruiting chamber follows B-010: species
+    targets only, else NULL until the move. Either value typed: what Paul typed,
+    a blank partner stays NULL, targets_source 'manual' -- unless both equal what
+    the species lookup gives (the form pre-fills them by JS), which is 'species'.
+    colonization_target_temp_f always comes from the species (or NULL).
+    """
+    no_tent = not (form.get('chamber_id') or '').strip() and form.get('status', 'colonizing') == 'colonizing'
+    tent = None if no_tent else conn.execute(
+        "SELECT * FROM chambers WHERE id=?", (fruiting_chamber_id,)).fetchone()
+    rows = conn.execute(f"SELECT {', '.join(SPECIES_DB_COLUMNS)} FROM species_db ORDER BY id").fetchall()
+    t = resolve_targets(species, tent, rows)
+    typed_t, typed_h = _form_float(form, 'target_temp'), _form_float(form, 'target_humidity')
+    out = {'colonization_target_temp_f': t['colonization_target_temp_f']}
+    if typed_t is None and typed_h is None:
+        if t['targets_source'] in ('species', 'chamber'):
+            out.update(target_temp_f=t['target_temp_f'], target_humidity_rh=t['target_humidity_rh'],
+                       targets_source=t['targets_source'])
+        else:   # 'default' (no species, no chamber with both targets): no silent 72/90
+            out.update(target_temp_f=None, target_humidity_rh=None, targets_source=None)
+    elif (t['targets_source'] == 'species' and _same(typed_t, t['target_temp_f'])
+          and _same(typed_h, t['target_humidity_rh'])):
+        out.update(target_temp_f=t['target_temp_f'], target_humidity_rh=t['target_humidity_rh'],
+                   targets_source='species')
+    else:
+        out.update(target_temp_f=typed_t, target_humidity_rh=typed_h, targets_source='manual')
+    return out
+
+
 @app.route('/batch/add', methods=['GET','POST'])
 def batch_add():
     init_db()
@@ -463,20 +507,22 @@ def batch_add():
             conn.close()
             flash('That chamber is retired or missing; pick an active one.', 'error')
             return redirect(url_for('batch_add'))
+        targets = _batch_add_targets(conn, f, species, fruiting_chamber_id)  # B-014
         conn.execute("""INSERT INTO batches
             (chamber_id,colonization_chamber_id,label,species,strain,
-             target_temp_f,target_humidity_rh,
+             target_temp_f,target_humidity_rh,colonization_target_temp_f,targets_source,
              dry_weight_g,moisture_pct,straw_pct,hardwood_pct,bran_pct,gypsum_pct,coco_pct,
              substrate_other,substrate_notes,
              steril_method,steril_temp_f,steril_duration_min,
              inoculation_date,spawn_type,spawn_strain,spawn_rate_pct,spawn_source,spawn_lot,
              colonization_start_date,fruiting_start_date,sourced_block,status,notes,
              substrate_batch_id,shelf,cut_type,num_cuts,grain_jar_id)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (fruiting_chamber_id,
              int(f['colonization_chamber_id']) if f.get('colonization_chamber_id') else None,
              f['label'], species, f.get('strain') or None,
-             float(f.get('target_temp') or 72), float(f.get('target_humidity') or 90),
+             targets['target_temp_f'], targets['target_humidity_rh'],
+             targets['colonization_target_temp_f'], targets['targets_source'],
              float(f['dry_weight_g']) if f.get('dry_weight_g') else None,
              float(f['moisture_pct']) if f.get('moisture_pct') else None,
              float(f.get('straw_pct') or 0), float(f.get('hardwood_pct') or 0),
@@ -499,7 +545,6 @@ def batch_add():
              f.get('cut_type') or None,
              int(f['num_cuts']) if f.get('num_cuts') else None,
              int(f['grain_jar_id']) if f.get('grain_jar_id') else None))
-        conn.execute("UPDATE batches SET targets_source='manual' WHERE id=last_insert_rowid()")  # B-008
         conn.commit(); conn.close()
         flash(f"Batch '{f['label']}' added.", 'success')
         return redirect(url_for('batches'))
@@ -2838,8 +2883,9 @@ def chamber_add():
             (f.get('name') or 'Chamber',
              f.get('location') or None,
              f.get('chamber_type') or None,
-             float(f.get('target_temp') or 72),
-             float(f.get('target_humidity') or 90),
+             # B-014: blank = no target, not 72 / 90.
+             _form_float(f, 'target_temp'),
+             _form_float(f, 'target_humidity'),
              f.get('notes') or None))
         conn.commit(); conn.close()
         flash('Chamber added.', 'success')
@@ -2879,9 +2925,9 @@ def chamber_edit(chamber_id):
             (f.get('name') or chamber['name'],
              f.get('location') or None,
              f.get('chamber_type') or None,
-             float(f.get('target_temp') or 72),
-             # B-010: blank humidity = no target (an incubator has none), not 90.
-             float(f['target_humidity']) if (f.get('target_humidity') or '').strip() else None,
+             # B-010 / B-014: blank = no target (an incubator has no humidity target), not 72 / 90.
+             _form_float(f, 'target_temp'),
+             _form_float(f, 'target_humidity'),
              f.get('notes') or None,
              retired_at,
              chamber_id))
