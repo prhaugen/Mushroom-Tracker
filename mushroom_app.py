@@ -19,7 +19,7 @@ except Exception:
 sys.path.insert(0, str(Path(__file__).parent))
 import mushroom_tracker as _mt
 from roadmap_gates import evaluate_gates
-from agent_config import SPECIES_TIMELINES
+from agent_config import SPECIES_TIMELINES, DEFAULT_TIMELINE
 from mushroom_tracker import (init_db, bio_efficiency,
                                STATUSES, LIFECYCLE, SPAWN_TYPES,
                                STERIL_METHODS, DESTINATIONS, CHAMBER_TYPES, CUT_TYPES,
@@ -44,6 +44,42 @@ _SPECIES_DEFAULTS = {
     }
     for sp, v in SPECIES_TIMELINES.items()
 }
+
+
+def _lookup_species_defaults(species_name: str | None):
+    """Look up species defaults by name, with a word-match fallback for qualifier
+    prefixes like 'Velvet Pioppino' → 'pioppino' or 'Golden Oyster' → 'golden oyster'."""
+    if not species_name:
+        return None
+    key = species_name.lower()
+    hit = _SPECIES_DEFAULTS.get(key)
+    if hit:
+        return hit
+    words = key.split()
+    for length in range(len(words), 0, -1):
+        for start in range(len(words) - length + 1):
+            candidate = ' '.join(words[start:start + length])
+            if candidate in _SPECIES_DEFAULTS:
+                return _SPECIES_DEFAULTS[candidate]
+    return None
+
+
+def _lookup_timeline(species_name: str | None):
+    """Same word-match fallback as _lookup_species_defaults but returns a SPECIES_TIMELINES
+    entry, falling back to DEFAULT_TIMELINE rather than None."""
+    if not species_name:
+        return DEFAULT_TIMELINE
+    key = species_name.lower()
+    hit = SPECIES_TIMELINES.get(key)
+    if hit:
+        return hit
+    words = key.split()
+    for length in range(len(words), 0, -1):
+        for start in range(len(words) - length + 1):
+            candidate = ' '.join(words[start:start + length])
+            if candidate in SPECIES_TIMELINES:
+                return SPECIES_TIMELINES[candidate]
+    return DEFAULT_TIMELINE
 
 DB_PATH_PROD    = Path(__file__).parent / "mushroom_data.db"
 DB_PATH_SANDBOX = Path(__file__).parent / "mushroom_data_sandbox.db"
@@ -251,12 +287,11 @@ def chamber_suggest():
         return jsonify({'error': 'ANTHROPIC_API_KEY environment variable not set'}), 500
 
     data = request.get_json() or {}
-    species = data.get('species', '').strip().lower()
+    species = data.get('species', '').strip()
     if not species:
         return jsonify({'error': 'species required'}), 400
 
-    from agent_config import DEFAULT_TIMELINE
-    sp_prefs = SPECIES_TIMELINES.get(species, DEFAULT_TIMELINE)
+    sp_prefs = _lookup_timeline(species)
     temp_lo, temp_hi = sp_prefs['fruiting_temp_f']
     hum_lo,  hum_hi  = sp_prefs['fruiting_humidity_rh']
 
@@ -502,8 +537,7 @@ def batch_detail(batch_id):
             cycle_days = (d2 - d1).days
         except Exception:
             pass
-    sp_key = batch['species'].lower() if batch['species'] else None
-    sp_defaults = _SPECIES_DEFAULTS.get(sp_key)
+    sp_defaults = _lookup_species_defaults(batch['species'])
     targets_customized = None
     if sp_defaults and batch['target_temp_f'] is not None and batch['target_humidity_rh'] is not None:
         targets_customized = (
@@ -1877,7 +1911,7 @@ def _build_harvest_forecast(conn, chamber_id=None):
     Project harvest windows for active batches using SPECIES_TIMELINES midpoints.
     Returns list of dicts sorted by projected_mid date.
     """
-    from agent_config import DEFAULT_TIMELINE
+
 
     if chamber_id is not None:
         batches = conn.execute("""
@@ -1901,8 +1935,7 @@ def _build_harvest_forecast(conn, chamber_id=None):
     forecast = []
 
     for b in batches:
-        sp_key = (b['species'] or '').lower()
-        tl = SPECIES_TIMELINES.get(sp_key, DEFAULT_TIMELINE)
+        tl = _lookup_timeline(b['species'])
 
         col_lo, col_hi = tl['colonization_days']
         pin_lo, pin_hi = tl['days_to_pin']
@@ -3732,7 +3765,7 @@ def _send_ntfy_alert(chamber_name: str, param: str, value: float,
 
 def _check_env_alerts(conn, chamber_id: int, temp_f, humidity_rh, co2_ppm=None):
     """Check a new reading against active-batch thresholds; SMS after 3 consecutive violations."""
-    from agent_config import SPECIES_TIMELINES, DEFAULT_TIMELINE
+
 
     if not _get_app_setting('alert_enabled', '0') == '1':
         return
@@ -3752,8 +3785,7 @@ def _check_env_alerts(conn, chamber_id: int, temp_f, humidity_rh, co2_ppm=None):
     # Collect violations — first batch whose range is broken wins the message
     violations = {}
     for batch in batches:
-        sp_key = (batch['species'] or '').lower()
-        tl     = SPECIES_TIMELINES.get(sp_key, DEFAULT_TIMELINE)
+        tl     = _lookup_timeline(batch['species'])
 
         t_lo, t_hi = tl['fruiting_temp_f']
         h_lo, h_hi = tl['fruiting_humidity_rh']
