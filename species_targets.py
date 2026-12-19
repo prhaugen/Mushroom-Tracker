@@ -9,8 +9,12 @@ Names are compared normalised on both sides: case-insensitive, apostrophes
 normalize() and match_name() are the one species-name matcher for the app (B-012):
 mushroom_app's _lookup_timeline / _lookup_species_defaults use them too.
 
+Aliases: agent_config.SPECIES_ALIASES names ("Lion's Pride" -> lions mane) are
+part of SPECIES_TIMELINES for every lookup here; timeline_index() is the one
+normalised index (timeline entries plus aliases) all callers match against.
+
 Species lookup order (first hit wins):
-  1. agent_config.SPECIES_TIMELINES, exact name
+  1. agent_config.SPECIES_TIMELINES (with aliases), exact name
   2. species_db common_name, exact name
   3. SPECIES_TIMELINES, word-match (longest run of consecutive words)
   4. species_db, word-match
@@ -50,8 +54,25 @@ that upserts _meta {key: schema_version, value: "3"}; git revert the B-008
 commit; restart. The two columns stay (additive, old code ignores them);
 dropping them is a manual DDL step outside apply_changeset
 (ALTER TABLE batches DROP COLUMN ..., SQLite 3.35+).
+
+Monitoring ranges (B-017): timeline_for() / species_ranges() give the ranges the
+alerts, briefing guardrails, batch page and harvest forecast use. Order:
+  1. SPECIES_TIMELINES (with aliases), exact then word-match -- the whole entry
+  2. species_db, exact then word-match -- only fruiting temp, fruiting RH and
+     colonization temp, each used when both ends are set (and, for a temperature,
+     at most MAX_RANGE_F wide); a missing range falls through per field
+  3. DEFAULT_TIMELINE (callers with their own fallback, like the briefing
+     guardrails' ENV_GUARDRAILS, overlay the partial species_db ranges instead)
+species_db has no days or BE, and its CO2 is not used here: those stay
+DEFAULT_TIMELINE. Unlike resolve_targets, a species_db exact name does not beat a
+timeline word-match, so "Velvet Pioppino" keeps pioppino's days for the forecast.
+species_db_rows(conn) caches the rows per database file for
+SPECIES_DB_CACHE_SECONDS; the species edit pages call clear_species_db_cache().
 """
-from agent_config import SPECIES_TIMELINES
+import sqlite3
+import time
+
+from agent_config import DEFAULT_TIMELINE, SPECIES_ALIASES, SPECIES_TIMELINES
 
 DEFAULT_TEMP_F = 72.0
 DEFAULT_HUMIDITY_RH = 90.0
@@ -117,6 +138,109 @@ def normalized_keys(mapping):
     return out
 
 
+def timeline_index():
+    """SPECIES_TIMELINES keyed by normalised name, plus SPECIES_ALIASES pointing at the
+    same entry objects. A real entry wins over an alias of the same name."""
+    index = normalized_keys(SPECIES_TIMELINES)
+    for alias, target in SPECIES_ALIASES.items():
+        index.setdefault(normalize(alias), index[normalize(target)])
+    return index
+
+
+# ── Monitoring ranges (B-017) ────────────────────────────────────────────────
+
+# (timeline key, species_db lo column, hi column, is a temperature)
+_DB_RANGES = (("fruiting_temp_f",      "fruiting_temp_lo_f",     "fruiting_temp_hi_f",     True),
+              ("fruiting_humidity_rh", "humidity_lo_rh",         "humidity_hi_rh",         False),
+              ("colonization_temp_f",  "colonization_temp_lo_f", "colonization_temp_hi_f", True))
+
+
+def _db_ranges(row):
+    """The usable ranges of one species_db row as a partial timeline dict."""
+    out = {}
+    for key, lo_col, hi_col, is_temp in _DB_RANGES:
+        lo, hi = _val(row, lo_col), _val(row, hi_col)
+        if lo is None or hi is None:
+            continue
+        lo, hi = float(lo), float(hi)
+        if hi < lo or (is_temp and _too_wide(lo, hi)):
+            continue
+        out[key] = (lo, hi)
+    return out
+
+
+def _db_ranges_index(rows):
+    """normalised common_name -> partial ranges; first row by id with any usable range."""
+    index = {}
+    for row in rows or ():
+        name = normalize(_val(row, "common_name"))
+        if not name or name in index:
+            continue
+        ranges = _db_ranges(row)
+        if ranges:
+            index[name] = ranges
+    return index
+
+
+def species_ranges(species, species_db_rows=()):
+    """(source, matched key, ranges) for monitoring, or None.
+
+    source 'agent_config': ranges is the whole SPECIES_TIMELINES entry (exact or
+    word-match, aliases included). source 'species_db': only that row's usable
+    fruiting_temp_f / fruiting_humidity_rh / colonization_temp_f."""
+    hit = match_name(species, timeline_index())
+    if hit:
+        return "agent_config", hit[1], hit[2]
+    hit = match_name(species, _db_ranges_index(species_db_rows))
+    if hit:
+        return "species_db", hit[1], hit[2]
+    return None
+
+
+def timeline_for(species, species_db_rows=()):
+    """(timeline, source, matched key). timeline always has every DEFAULT_TIMELINE key:
+    the SPECIES_TIMELINES entry itself, or DEFAULT_TIMELINE overlaid with the species_db
+    ranges, or DEFAULT_TIMELINE (source 'default', key None)."""
+    hit = species_ranges(species, species_db_rows)
+    if hit is None:
+        return DEFAULT_TIMELINE, "default", None
+    source, key, ranges = hit
+    if source == "agent_config":
+        return ranges, source, key
+    return {**DEFAULT_TIMELINE, **ranges}, source, key
+
+
+SPECIES_DB_CACHE_SECONDS = 60
+_ROWS_CACHE = {}   # database file -> (time.monotonic(), rows)
+
+
+def species_db_rows(conn, max_age=SPECIES_DB_CACHE_SECONDS):
+    """species_db rows (SPECIES_DB_COLUMNS, by id) for conn's database, cached per file
+    for max_age seconds so an alert check per sensor reading does not re-query.
+    In-memory databases are not cached. A missing species_db table gives []."""
+    try:
+        path = conn.execute("PRAGMA database_list").fetchone()[2]
+    except (sqlite3.Error, TypeError, IndexError):
+        path = ""
+    now = time.monotonic()
+    cached = _ROWS_CACHE.get(path) if path else None
+    if cached and now - cached[0] < max_age:
+        return cached[1]
+    try:
+        rows = [dict(zip(SPECIES_DB_COLUMNS, r)) for r in conn.execute(
+            f"SELECT {', '.join(SPECIES_DB_COLUMNS)} FROM species_db ORDER BY id")]
+    except sqlite3.OperationalError:
+        rows = []
+    if path:
+        _ROWS_CACHE[path] = (now, rows)
+    return rows
+
+
+def clear_species_db_cache():
+    """Drop cached species_db rows (after Paul edits a species)."""
+    _ROWS_CACHE.clear()
+
+
 _SOURCES = ("agent_config", "species_db")
 
 
@@ -140,8 +264,8 @@ def _db_index(rows, cols):
 
 
 def _fruiting_indexes(species_db_rows):
-    tl = {normalize(k): (*v["fruiting_temp_f"], *v["fruiting_humidity_rh"])
-          for k, v in SPECIES_TIMELINES.items()
+    tl = {k: (*v["fruiting_temp_f"], *v["fruiting_humidity_rh"])
+          for k, v in timeline_index().items()
           if v.get("fruiting_temp_f") and v.get("fruiting_humidity_rh")}
     db = _db_index(species_db_rows, ("fruiting_temp_lo_f", "fruiting_temp_hi_f",
                                      "humidity_lo_rh", "humidity_hi_rh"))
@@ -149,8 +273,8 @@ def _fruiting_indexes(species_db_rows):
 
 
 def _colonization_indexes(species_db_rows):
-    tl = {normalize(k): tuple(v["colonization_temp_f"])
-          for k, v in SPECIES_TIMELINES.items() if v.get("colonization_temp_f")}
+    tl = {k: tuple(v["colonization_temp_f"])
+          for k, v in timeline_index().items() if v.get("colonization_temp_f")}
     db = _db_index(species_db_rows, ("colonization_temp_lo_f", "colonization_temp_hi_f"))
     return tl, db
 

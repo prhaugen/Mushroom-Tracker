@@ -48,6 +48,9 @@ from agent_config import (
     MIN_HISTORY_BATCHES, SPECIES_TIMELINES,
 )
 from species_targets import match_name as _match_name, normalized_keys as _normalized_keys
+from species_targets import (timeline_index as _timeline_index,   # B-017
+                             species_ranges as _species_ranges,
+                             species_db_rows as _species_db_rows)
 try:
     from roadmap_gates import evaluate_gates as _evaluate_gates
     _ROADMAP_AVAILABLE = True
@@ -248,7 +251,7 @@ def _in_fruiting_chamber(status) -> bool:
     return (status or '') in IN_FRUITING_CHAMBER_STATUSES
 
 
-_SPECIES_TIMELINES_N = _normalized_keys(SPECIES_TIMELINES)
+_SPECIES_TIMELINES_N = _timeline_index()   # includes SPECIES_ALIASES (Lion's Pride -> lions mane)
 
 
 def _species_timeline(species):
@@ -262,12 +265,15 @@ def _species_timeline(species):
     return (hit[1], hit[2]) if hit else (None, None)
 
 
-def _batch_guardrails(status: str, species: str, in_chamber: bool = False):
+def _batch_guardrails(status: str, species: str, in_chamber: bool = False,
+                      species_db_rows=()):
     """
     Return (temp_range, hum_range, co2_range, min_hours) for one batch.
     Uses the batch's actual lifecycle status and overlays species-specific targets.
     If in_chamber=True (status colonized or later, B-010) and status is still colonized,
     fruiting guardrails are used — the block is in the chamber regardless of status label.
+    B-017: a species not in SPECIES_TIMELINES overlays its species_db ranges (from
+    species_db_rows); a range species_db lacks keeps the ENV_GUARDRAILS value.
     """
     effective_status = status
     if in_chamber and status in ('colonizing', 'colonized'):
@@ -281,7 +287,9 @@ def _batch_guardrails(status: str, species: str, in_chamber: bool = False):
     co2_range  = base.get('co2_ppm')
     min_hours  = base.get('consecutive_hours_to_flag', 2)
 
-    sp = _species_timeline(species)[1] or {}   # B-016: shared matcher; no match keeps ENV_GUARDRAILS
+    # B-016: shared matcher; B-017: then species_db ranges; no match keeps ENV_GUARDRAILS
+    hit = _species_ranges(species, species_db_rows)
+    sp = hit[2] if hit else {}
     if effective_status in ('pinning', 'fruiting'):
         if 'fruiting_temp_f'      in sp: temp_range = sp['fruiting_temp_f']
         if 'fruiting_humidity_rh' in sp: hum_range  = sp['fruiting_humidity_rh']
@@ -481,6 +489,7 @@ def _get_env_summary(conn, batch_info_map: dict):
         }
 
     flags = []
+    sp_rows = _species_db_rows(conn)   # B-017: once per summary, not per reading
     for batch_id, readings in by_batch.items():
         readings.sort(key=lambda r: r['logged_at'])
 
@@ -490,7 +499,7 @@ def _get_env_summary(conn, batch_info_map: dict):
         in_chamber  = info.get('in_chamber', False)
 
         temp_range, hum_range, co2_range, min_hours = _batch_guardrails(
-            status, species, in_chamber
+            status, species, in_chamber, sp_rows
         )
 
         param_ranges = {'temp_f': temp_range, 'humidity_rh': hum_range}
@@ -808,12 +817,18 @@ def get_snapshot(conn) -> dict:
     cold_shocks     = _get_cold_shocks(conn, batch_ids)
 
     matched_keys = set()
+    sp_rows = _species_db_rows(conn)   # B-017
     for b in active_batches:
-        sp_key, timeline = _species_timeline(b.get('species'))   # B-016: shared matcher
-        if sp_key is None:
-            timeline = DEFAULT_TIMELINE
+        # B-016: shared matcher; B-017: species_db ranges before DEFAULT_TIMELINE
+        hit = _species_ranges(b.get('species'), sp_rows)
+        if hit is None:
+            timeline, source = DEFAULT_TIMELINE, 'default'
+        elif hit[0] == 'agent_config':
+            timeline, source = hit[2], 'agent_config'
+            matched_keys.add(hit[1])
         else:
-            matched_keys.add(sp_key)
+            timeline, source = {**DEFAULT_TIMELINE, **hit[2]}, 'species_db'
+        b['species_targets_source'] = source
         b['latest_flush']    = latest_flushes.get(b['id'])
         b['all_flushes']     = all_flushes.get(b['id'], [])
         b['env_24h']         = env_summaries.get(b['id'])

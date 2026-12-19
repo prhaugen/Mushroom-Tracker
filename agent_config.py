@@ -51,8 +51,11 @@ SPECIES_TIMELINES = {
         "days_to_pin":       (5, 7),
         "days_to_harvest":   (5, 7),
         "target_be_pct":     (60, 80),
-        "colonization_temp_f":  (65, 75),
-        "fruiting_temp_f":      (65, 75),
+        # B-013 (estimated, mycologist 2026-12-19, moderate-low confidence): grower
+        # guides plus one peer-reviewed study put pinning cooler; quality problems
+        # reported above ~75 F. Was 65-75 for both.
+        "colonization_temp_f":  (68, 76),
+        "fruiting_temp_f":      (60, 72),
         "fruiting_humidity_rh": (85, 95),
         "fruiting_co2_ppm":     (400, 1500),
     },
@@ -226,6 +229,20 @@ SPECIES_TIMELINES = {
         "fruiting_humidity_rh": (85, 95),
         "fruiting_co2_ppm":     (400, 1000),
     },
+}
+
+# Lion's Paw: Hericium erinaceus, vendor lists it as heat tolerant (fruiting 65-90 F,
+# exact, The Mycelium Emporium product page, read 2026-12-19). Lion's Mane's days, BE,
+# RH, CO2 and colonization temp, with its own fruiting range 65-80 F (Paul's species_db).
+SPECIES_TIMELINES["lions paw"] = {**SPECIES_TIMELINES["lions mane"], "fruiting_temp_f": (65, 80)}
+
+# Other names for a SPECIES_TIMELINES entry: alias -> timeline key. species_targets
+# adds them to the shared timeline index (timeline_index()), so every caller of
+# match_name resolves them the same way. Lion's Pride and Lion's Beard are
+# H. erinaceus strains (exact, The Mycelium Emporium product pages, read 2026-12-19).
+SPECIES_ALIASES = {
+    "lions pride": "lions mane",
+    "lions beard": "lions mane",
 }
 
 DEFAULT_TIMELINE = {

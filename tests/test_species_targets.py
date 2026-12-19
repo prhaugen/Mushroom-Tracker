@@ -55,16 +55,15 @@ class TestResolveTargets(unittest.TestCase):
         self.assertEqual(t["colonization_source"], "agent_config")
 
     def test_apostrophe_hits_timeline_before_species_db(self):
-        # "Lion's Mane" -> 'lions mane' in SPECIES_TIMELINES (65-75), before species_db (60-75).
+        # "Lion's Mane" -> 'lions mane' in SPECIES_TIMELINES (60-72 since B-013), before species_db (60-75).
         t = resolve_targets("Lion's Mane", CHAMBER, A0028)
-        self.assertEqual(key(t), (70.0, 90.0, "species", 70.0))
+        self.assertEqual(key(t), (66.0, 90.0, "species", 72.0))
         self.assertEqual(t["species_match_from"], "agent_config")
 
     def test_species_db_exact_for_fruiting_and_colonizing(self):
-        for name, expected in (("Lion's Pride", (67.5, 90.0, "species", 72.5)),
-                               ("Lion's Paw", (72.5, 90.0, "species", 72.5)),
-                               ("Princess Pearl", (70.0, 90.0, "species", 72.5)),
-                               ("lion\u2019s   paw", (72.5, 90.0, "species", 72.5))):
+        # Lion's Pride / Lion's Paw are SPECIES_TIMELINES aliases / entries since B-013.
+        for name, expected in (("Princess Pearl", (70.0, 90.0, "species", 72.5)),
+                               ("princess  PEARL", (70.0, 90.0, "species", 72.5))):
             t = resolve_targets(name, CHAMBER, A0028)
             self.assertEqual(key(t), expected, name)
             self.assertEqual(t["species_match_from"], "species_db", name)
@@ -159,10 +158,10 @@ class TestResolveTargets(unittest.TestCase):
             "King Oyster":     (60.0, 90.0, "species", 70.0),
             "Blue Oyster":     (62.5, 90.0, "species", 73.5),
             "Princess Pearl":  (70.0, 90.0, "species", 72.5),
-            "Lion's Pride":    (67.5, 90.0, "species", 72.5),
-            "Lion's Paw":      (72.5, 90.0, "species", 72.5),
-            "Lion's Mane":     (70.0, 90.0, "species", 70.0),
-            "Lions Mane":      (70.0, 90.0, "species", 70.0),
+            "Lion's Pride":    (66.0, 90.0, "species", 72.0),   # alias of lions mane (B-013)
+            "Lion's Paw":      (72.5, 90.0, "species", 72.0),   # own fruiting 65-80
+            "Lion's Mane":     (66.0, 90.0, "species", 72.0),
+            "Lions Mane":      (66.0, 90.0, "species", 72.0),
             "Reishi":          (80.0, 90.0, "species", 80.0),
             "Velvet Pioppino": (60.0, 90.0, "species", 70.0),
         }
@@ -257,18 +256,20 @@ class TestQuickNewBlockTargets(QuickEntryBase):
         self.assertEqual(row, (60.0, 90.0, "species", 70.0))
 
     def test_species_db_species(self):
-        for code, exp in (("PPO", (70.0, 90.0, "species", 72.5)), ("LP", (67.5, 90.0, "species", 72.5)),
-                          ("LPAW", (72.5, 90.0, "species", 72.5))):
+        for code, exp, src in (("PPO", (70.0, 90.0, "species", 72.5), "species_db"),
+                               # B-013: Lion's Pride / Lion's Paw resolve in SPECIES_TIMELINES now
+                               ("LP", (66.0, 90.0, "species", 72.0), "agent_config"),
+                               ("LPAW", (72.5, 90.0, "species", 72.0), "agent_config")):
             row, values, _ = self.new_block(code)
             self.assertEqual(row, exp, code)
-            self.assertEqual(values["targets"]["species_match_from"], "species_db", code)
+            self.assertEqual(values["targets"]["species_match_from"], src, code)
 
     def test_wide_range_waits_for_move_then_uses_chamber(self):
         conn = sqlite3.connect(self.db)
         conn.execute("UPDATE species_db SET fruiting_temp_lo_f=50, fruiting_temp_hi_f=80 "
-                     "WHERE common_name='Lion''s Pride'")
+                     "WHERE common_name='Princess Pearl'")
         conn.commit(); conn.close()
-        row, values, html = self.new_block("LP")
+        row, values, html = self.new_block("PPO")
         self.assertEqual(row, (None, None, None, 72.5))
         self.assertIs(values["targets"]["species_range_too_wide"], True)
         self.assertIn("Fruiting targets set at the move to fruiting (species range too wide)", html)
@@ -281,7 +282,7 @@ class TestQuickNewBlockTargets(QuickEntryBase):
         conn = sqlite3.connect(self.db)
         conn.execute("DELETE FROM species_db")
         conn.commit(); conn.close()
-        row, values, html = self.new_block("LP")
+        row, values, html = self.new_block("PPO")   # LP is a timeline alias since B-013
         self.assertEqual(row, (None, None, None, None))
         self.assertIn("Fruiting targets set at the move to fruiting (no species match). Saved", html)
         page = self.client.get(f"/batch/{self.last_id()}")

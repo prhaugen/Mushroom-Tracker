@@ -39,13 +39,19 @@ app.secret_key = 'sgfc-mushroom-v2-2026'
 from quick_entry import bp as _quick_bp  # B-005 quick entry
 from species_targets import SPECIES_DB_COLUMNS, resolve_targets  # B-014
 from species_targets import match_name, normalized_keys  # B-012: one species matcher
+from species_targets import (timeline_index, timeline_for,  # B-017: species_db fallback
+                             species_db_rows, clear_species_db_cache)
 app.register_blueprint(_quick_bp)
 
 # B-012: keyed by species_targets.normalize(name), so the batch form's JS (which
 # normalises the same way) and the server agree on "Lion's Mane" -> 'lions mane'.
-_SPECIES_TIMELINES_N = normalized_keys(SPECIES_TIMELINES)
-_SPECIES_DEFAULTS = {
-    sp: {
+# Includes agent_config.SPECIES_ALIASES ("Lion's Pride" -> the lions mane entry).
+_SPECIES_TIMELINES_N = timeline_index()
+
+
+def _species_defaults(v):
+    """Batch-page / form defaults (midpoints and ranges) from a timeline-shaped dict."""
+    return {
         'temp':        round((v['fruiting_temp_f'][0]      + v['fruiting_temp_f'][1])      / 2, 1),
         'humidity':    round((v['fruiting_humidity_rh'][0] + v['fruiting_humidity_rh'][1]) / 2, 1),
         'temp_lo':     v['fruiting_temp_f'][0],
@@ -55,23 +61,30 @@ _SPECIES_DEFAULTS = {
         'co2_lo':      v['fruiting_co2_ppm'][0],
         'co2_hi':      v['fruiting_co2_ppm'][1],
     }
-    for sp, v in _SPECIES_TIMELINES_N.items()
-}
 
 
-def _lookup_species_defaults(species_name: str | None):
+_SPECIES_DEFAULTS = {sp: _species_defaults(v) for sp, v in _SPECIES_TIMELINES_N.items()}
+
+
+def _lookup_species_defaults(species_name: str | None, conn=None):
     """Species defaults by name via species_targets.match_name (B-012): normalised
     (case, apostrophes, spaces), exact then word-match, e.g. 'Velvet Pioppino' ->
-    'pioppino', "Lion's Mane" -> 'lions mane'. None when nothing matches."""
-    hit = match_name(species_name, _SPECIES_DEFAULTS)
-    return hit[2] if hit else None
+    'pioppino', "Lion's Mane" -> 'lions mane'. B-017: with conn, a species not in
+    SPECIES_TIMELINES uses its species_db ranges (missing ones from DEFAULT_TIMELINE).
+    None when nothing matches."""
+    tl, source, key = timeline_for(species_name, species_db_rows(conn) if conn is not None else ())
+    if source == 'agent_config':
+        return _SPECIES_DEFAULTS[key]
+    if source == 'species_db':
+        return _species_defaults(tl)
+    return None
 
 
-def _lookup_timeline(species_name: str | None):
-    """Same matcher as _lookup_species_defaults but returns a SPECIES_TIMELINES
-    entry, falling back to DEFAULT_TIMELINE rather than None."""
-    hit = match_name(species_name, _SPECIES_TIMELINES_N)
-    return hit[2] if hit else DEFAULT_TIMELINE
+def _lookup_timeline(species_name: str | None, conn=None):
+    """Same matcher as _lookup_species_defaults but returns a timeline dict, falling
+    back to DEFAULT_TIMELINE rather than None. B-017: with conn, a species not in
+    SPECIES_TIMELINES uses its species_db temp / RH ranges first (per field)."""
+    return timeline_for(species_name, species_db_rows(conn) if conn is not None else ())[0]
 
 DB_PATH_PROD    = Path(__file__).parent / "mushroom_data.db"
 DB_PATH_SANDBOX = Path(__file__).parent / "mushroom_data_sandbox.db"
@@ -293,11 +306,11 @@ def chamber_suggest():
     if not species:
         return jsonify({'error': 'species required'}), 400
 
-    sp_prefs = _lookup_timeline(species)
+    conn = get_db()
+    sp_prefs = _lookup_timeline(species, conn)   # B-017: species_db fallback
     temp_lo, temp_hi = sp_prefs['fruiting_temp_f']
     hum_lo,  hum_hi  = sp_prefs['fruiting_humidity_rh']
 
-    conn = get_db()
     # B-009: only chambers that can take new work; B-010: and not incubation chambers
     chambers = fruiting_chambers(conn)
 
@@ -592,7 +605,7 @@ def batch_detail(batch_id):
             cycle_days = (d2 - d1).days
         except Exception:
             pass
-    sp_defaults = _lookup_species_defaults(batch['species'])
+    sp_defaults = _lookup_species_defaults(batch['species'], conn)   # B-017: species_db fallback
     targets_customized = None
     if sp_defaults and batch['target_temp_f'] is not None and batch['target_humidity_rh'] is not None:
         targets_customized = (
@@ -2007,7 +2020,7 @@ def _build_harvest_forecast(conn, chamber_id=None):
     forecast = []
 
     for b in batches:
-        tl = _lookup_timeline(b['species'])
+        tl = _lookup_timeline(b['species'], conn)   # B-017: species_db fallback
 
         col_lo, col_hi = tl['colonization_days']
         pin_lo, pin_hi = tl['days_to_pin']
@@ -2451,6 +2464,7 @@ def species_edit(sp_id):
              str(date.today()),
              sp_id))
         conn.commit(); conn.close()
+        clear_species_db_cache()   # B-017: alerts / briefing see the edit now
         flash('Species updated.', 'success')
         return redirect(url_for('species_detail', sp_id=sp_id))
     conn.close()
@@ -2487,6 +2501,7 @@ def species_add():
              f.get('description') or None,
              f.get('notes') or None))
         conn.commit(); conn.close()
+        clear_species_db_cache()   # B-017
         flash('Species added.', 'success')
         return redirect(url_for('species_list'))
     conn.close()
@@ -2498,6 +2513,7 @@ def species_delete(sp_id):
     conn = get_db()
     conn.execute("DELETE FROM species_db WHERE id=?", (sp_id,))
     conn.commit(); conn.close()
+    clear_species_db_cache()   # B-017
     flash('Species deleted.', 'success')
     return redirect(url_for('species_list'))
 
@@ -3925,7 +3941,7 @@ def _check_env_alerts(conn, chamber_id: int, temp_f, humidity_rh, co2_ppm=None):
     # Collect violations — first batch whose range is broken wins the message
     violations = {}
     for batch in batches:
-        tl     = _lookup_timeline(batch['species'])
+        tl     = _lookup_timeline(batch['species'], conn)   # B-017: species_db ranges, cached
 
         t_lo, t_hi = tl['fruiting_temp_f']
         h_lo, h_hi = tl['fruiting_humidity_rh']
