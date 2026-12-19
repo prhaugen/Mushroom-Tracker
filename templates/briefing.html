@@ -97,7 +97,7 @@
           <span class="alert-title">{{ item.batch_label }} &mdash; {{ item.species }}</span>
           <span class="alert-sev">{{ item.severity }}</span>
         </div>
-        <a href="{{ url_for('batch_detail', batch_id=item.batch_id) }}" class="alert-link">View Batch &rarr;</a>
+        {% if item.batch_id %}<a href="{{ url_for('batch_detail', batch_id=item.batch_id) }}" class="alert-link">View Batch &rarr;</a>{% endif %}
       </div>
       <div class="alert-issue">{{ item.issue }}</div>
       <div class="alert-action"><span class="alert-action-label">Action:</span> {{ item.suggested_action }}</div>
@@ -128,9 +128,9 @@
         {% for alert in briefing.environmental_alerts %}
         <tr>
           <td>
-            <a href="{{ url_for('batch_detail', batch_id=alert.batch_id) }}" class="link-amber">
-              #{{ alert.batch_id }}
-            </a>
+            {% if alert.batch_id %}
+            <a href="{{ url_for('batch_detail', batch_id=alert.batch_id) }}" class="link-amber">#{{ alert.batch_id }}</a>
+            {% else %}—{% endif %}
           </td>
           <td class="td-mono">{{ alert.parameter }}</td>
           <td class="text-amber fw-600">{{ alert.observed }}</td>
@@ -152,7 +152,7 @@
   </div>
   <div class="chip-group">
     {% for item in briefing.on_track %}
-    <a href="{{ url_for('batch_detail', batch_id=item.batch_id) }}" class="on-track-pill">
+    <a href="{{ url_for('batch_detail', batch_id=item.batch_id) if item.batch_id else '#' }}" class="on-track-pill">
       &#10003; {{ item.batch_label }} &mdash; {{ item.species }}
     </a>
     {% endfor %}
@@ -233,7 +233,7 @@
             <span class="alert-title">{{ item.batch_label }} &mdash; {{ item.species }}</span>
             <span class="alert-sev">{{ item.severity }}</span>
           </div>
-          <a href="{{ url_for('batch_detail', batch_id=item.batch_id) }}" class="alert-link">View Batch &rarr;</a>
+          {% if item.batch_id %}<a href="{{ url_for('batch_detail', batch_id=item.batch_id) }}" class="alert-link">View Batch &rarr;</a>{% endif %}
         </div>
         <div class="alert-issue">{{ item.issue }}</div>
         <div class="alert-action"><span class="alert-action-label">Action:</span> {{ item.suggested_action }}</div>
@@ -248,7 +248,7 @@
     <div class="card-head"><div class="card-title">On Track</div></div>
     <div class="chip-group">
       {% for item in gemini.on_track %}
-      <a href="{{ url_for('batch_detail', batch_id=item.batch_id) }}" class="on-track-pill">
+      <a href="{{ url_for('batch_detail', batch_id=item.batch_id) if item.batch_id else '#' }}" class="on-track-pill">
         &#10003; {{ item.batch_label }} &mdash; {{ item.species }}
       </a>
       {% endfor %}

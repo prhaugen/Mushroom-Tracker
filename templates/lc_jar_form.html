@@ -109,8 +109,10 @@
         </div>
         <div class="fg">
           <label>Media Type</label>
-          <input type="text" name="media_type" list="media-list" placeholder="e.g. PDB, MEB"
-                 value="{{ lc_jar.media_type if lc_jar else '' }}">
+          <input type="text" name="media_type" list="media-list" autocomplete="off"
+                 onclick="this.select()"
+                 placeholder="e.g. Malt Extract Broth (MEB)"
+                 value="{{ lc_jar.media_type if lc_jar and lc_jar.media_type else '' }}">
           <datalist id="media-list">
             <option value="Potato Dextrose Broth (PDB)">
             <option value="Malt Extract Broth (MEB)">
