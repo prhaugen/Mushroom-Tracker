@@ -18,6 +18,9 @@ from reportlab.platypus import BaseDocTemplate, Frame, PageTemplate, NextPageTem
 from reportlab.platypus.flowables import Flowable
 from pathlib import Path
 from datetime import date
+from xml.sax.saxutils import escape
+import io
+import re
 
 
 OUTPUT = Path(__file__).parent / "mushroom_tracker_guide.pdf"
@@ -319,6 +322,25 @@ class CoverPlaceholder(Flowable):
     def draw(self): pass
 
 
+# ── Doc template that records where each numbered heading lands ──────────────
+
+_HEADING_NUM = re.compile(r"^(\d+(?:\.\d+)?)\.?\s+(.*)$")
+
+
+class GuideDoc(SimpleDocTemplate):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.headings = []
+
+    def afterFlowable(self, flowable):
+        if not isinstance(flowable, Paragraph) or flowable.style.name not in ("H1", "H2"):
+            return
+        m = _HEADING_NUM.match(flowable.getPlainText().strip())
+        if m:
+            # Printed page numbers skip the cover and the first TOC page.
+            self.headings.append((m.group(1), escape(m.group(2)), str(self.page - 2)))
+
+
 # ── TOC rows ──────────────────────────────────────────────────────────────────
 
 def toc_row(num, title, pg):
@@ -341,9 +363,9 @@ def toc_row(num, title, pg):
 
 # ── Document build ────────────────────────────────────────────────────────────
 
-def build():
-    doc = SimpleDocTemplate(
-        str(OUTPUT),
+def build(toc=None, target=None):
+    doc = GuideDoc(
+        target if target is not None else str(OUTPUT),
         pagesize=A4,
         leftMargin=2*cm, rightMargin=2*cm,
         topMargin=2.2*cm, bottomMargin=2.4*cm,
@@ -369,103 +391,9 @@ def build():
     # TABLE OF CONTENTS
     # ══════════════════════════════════════════════════════════════════════
     story += [h1("Table of Contents"), rule(), sp(4)]
-    toc_entries = [
-        ("1",    "Introduction",                                "3"),
-        ("2",    "System Overview",                             "3"),
-        ("3",    "Getting Started",                             "4"),
-        ("3.1",  "Requirements",                                "4"),
-        ("3.2",  "Running the Web App",                         "4"),
-        ("3.3",  "First-Time Setup",                            "4"),
-        ("4",    "Biological Efficiency (BE%)",                 "5"),
-        ("4.1",  "What It Is and Why It Matters",               "5"),
-        ("4.2",  "BE% Benchmarks by Species",                   "5"),
-        ("4.3",  "A Note on Dry Weight",                        "6"),
-        ("4.4",  "Chambers",                                   "6"),
-        ("5",    "The Dashboard",                               "6"),
-        ("5.1",  "Harvest Forecast Card",                      "6"),
-        ("6",    "Batch Management",                            "7"),
-        ("6.1",  "Adding a Batch",                              "7"),
-        ("6.2",  "Substrate Composition",                       "8"),
-        ("6.3",  "Sterilization Details",                       "8"),
-        ("6.4",  "Spawn Details",                               "8"),
-        ("6.5",  "Fruiting Setup",                              "9"),
-        ("6.6",  "Batch Lifecycle",                             "9"),
-        ("6.7",  "Updating Batch Status",                       "10"),
-        ("6.8",  "Batch Detail Page",                           "10"),
-        ("6.9",  "Cold Shock Tracking",                        "11"),
-        ("6.10", "Contamination Events",                        "11"),
-        ("7",    "Logging Flushes",                             "12"),
-        ("8",    "Sales Tracking",                              "11"),
-        ("9",    "Logging Environment Readings",                "12"),
-        ("10",   "Environment History",                         "12"),
-        ("11.1", "Chart Controls",                               "13"),
-        ("11.2", "All Readings Table",                          "13"),
-        ("11.3", "Govee Sensor Integration",                      "13"),
-        ("11",   "Reports",                                     "14"),
-        ("12",   "Light Control",                               "15"),
-        ("12.1", "Device Setup",                               "15"),
-        ("12.2", "Live Control",                               "15"),
-        ("12.3", "Light Schedules",                            "15"),
-        ("12.4", "Dashboard Light Strip",                      "15"),
-        ("13",   "Environment Alerts",                         "16"),
-        ("13.1", "How It Works",                               "16"),
-        ("13.2", "Configuration",                              "16"),
-        ("13.3", "Alert State Table",                          "16"),
-        ("14",   "Reports",                                    "17"),
-        ("14.1", "P&L Summary",                               "17"),
-        ("14.2", "Real vs Theoretical Toggle",                "17"),
-        ("14.3", "Sourced-Block BE% Filter",                  "17"),
-        ("14.4", "Contamination Report Breakdown",            "18"),
-        ("15",   "AI Daily Briefing",                          "18"),
-        ("15.1", "What It Does",                               "17"),
-        ("15.2", "Requirements",                               "17"),
-        ("15.3", "The Briefing Dashboard",                     "17"),
-        ("15.4", "Running a Briefing",                         "18"),
-        ("15.5", "Reading the Output",                         "18"),
-        ("16",   "Culture Tracking",                           "19"),
-        ("16.1", "LC Syringe Lots",                            "19"),
-        ("16.2", "Agar Plate Records",                         "20"),
-        ("16.3", "LC Jars",                                       "20"),
-        ("17",   "Substrate Batches",                          "20"),
-        ("17.1", "Logging a Substrate Run",                    "20"),
-        ("17.2", "Linking Blocks to a Substrate Batch",        "21"),
-        ("18",   "Grain Jars",                                 "21"),
-        ("18.1", "Logging a Grain Jar",                        "21"),
-        ("18.2", "Colonization Outcome Outcomes",              "22"),
-        ("19",   "Process Checklists",                         "22"),
-        ("19.1", "Starting a Checklist",                       "23"),
-        ("19.2", "Working Through Steps",                      "23"),
-        ("19.3", "Completing and Archiving a Run",             "23"),
-        ("20",   "Interactive Q&A",                           "24"),
-        ("20.1", "Opening the Chat Widget",                   "24"),
-        ("20.2", "How It Works",                              "24"),
-        ("21",   "Labor Tracking",                            "25"),
-        ("21.1", "Logging Hours",                             "25"),
-        ("21.2", "Activity Types",                            "25"),
-        ("21.3", "Species Prices (Fair Market Value)",        "25"),
-        ("22",   "Expense Tracking",                          "26"),
-        ("22.1", "Logging an Expense",                        "26"),
-        ("22.2", "Expense Categories",                        "26"),
-        ("22.3", "Batch vs. Operation Overhead",              "26"),
-        ("23",   "Vendor Directory",                          "27"),
-        ("23.1", "Adding a Vendor",                           "27"),
-        ("23.2", "Category Tags",                             "27"),
-        ("23.3", "Vendor Linkages",                           "27"),
-        ("24",   "Species Database",                          "28"),
-        ("24.1", "Species List",                              "28"),
-        ("24.2", "Species Detail Page",                       "28"),
-        ("24.3", "Description Field",                         "28"),
-        ("24.4", "Adding Custom Species",                     "28"),
-        ("25",   "Slant / Agar Culture Library",                "29"),
-        ("25.1", "What a Slant Record Tracks",                 "29"),
-        ("25.2", "Slant List",                                 "29"),
-        ("25.3", "Adding a Slant",                             "29"),
-        ("25.4", "Detail Page & Lineage",                      "30"),
-        ("25.5", "Logging Tube Use",                           "30"),
-        ("26",   "Command-Line Interface (CLI)",               "31"),
-        ("27",   "Growing Reference",                          "32"),
-        ("28",   "Tips & Troubleshooting",                     "34"),
-    ]
+    # Built from the H1/H2 headings and the pages they landed on in the
+    # previous pass (see main()), so numbers and pages never drift.
+    toc_entries = toc or [("", "(table of contents is filled in on the next pass)", "")]
     for num, title, pg in toc_entries:
         story.append(toc_row(num, title, pg))
     story.append(PageBreak())
@@ -484,7 +412,8 @@ def build():
         p("The system consists of two interfaces sharing a single SQLite database:"),
         sp(4),
         *bullet([
-            "<b>Web App</b> — a browser-based dashboard (Flask) for day-to-day use",
+            "<b>Web App</b> — a browser-based dashboard (Flask) for day-to-day use, including "
+            "a phone-sized <b>Quick entry</b> page for logging from the grow room (Section 7)",
             "<b>CLI Tool</b> — a terminal interface for quick logging without a browser",
         ]),
         sp(8),
@@ -508,11 +437,13 @@ def build():
             ["Concept", "What It Tracks", "Key Data"],
             [
                 ["Chamber",
-                 "Your physical fruiting environment",
-                 "Name, location, type (SGFC / Martha Tent / etc.), default temp and humidity targets for new batches"],
+                 "A physical environment: an incubation room or a fruiting chamber",
+                 "Name, location, type (Incubation Chamber / SGFC / Martha Tent / etc.), optional "
+                 "temp and humidity targets used when a species has none, optional retired date"],
                 ["Batch",
                  "One fruiting block or bag, from prep through retirement",
-                 "Species, strain, substrate recipe, spawn lot, BE%"],
+                 "Species, strain, label code, substrate recipe, spawn lot, wet weight, "
+                 "colonizing and fruiting targets, BE%"],
                 ["Flush",
                  "A single harvest event from a batch",
                  "Flush number, harvest date, pinning date, weight, quality rating"],
@@ -575,8 +506,11 @@ def build():
           "The app is served by <b>Waitress</b>, a multi-threaded WSGI server, "
           "so concurrent requests (multiple browser tabs, background briefing fetches) "
           "are handled without queuing. "
-          "The server runs locally and is only accessible on your machine. "
-          "Keep the terminal window open while using the app."),
+          "The server listens on your local network (port 5000), so a phone on the same Wi-Fi "
+          "can open the Quick entry page (Section 7). There is no login, so keep it on a "
+          "network you trust. "
+          "Keep the terminal window open while using the app. "
+          "On Windows, <b>launch.bat</b> starts the server minimized and opens the app in Chrome."),
         sp(4),
         callout("To stop the server, press <b>Ctrl+C</b> in the terminal window.", label="Tip:"),
     ]
@@ -594,8 +528,8 @@ def build():
                 ["Location",        "Where the chamber lives",                                      "Basement"],
                 ["Chamber Type",    "Physical setup type — used to filter and compare chamber performance",
                                     "Shotgun Fruiting Chamber, Martha Tent, Incubation Chamber, etc."],
-                ["Target Temp",     "Default target temp pre-filled into new batches — override per species on each batch",  "72"],
-                ["Target Humidity", "Default target RH pre-filled into new batches — override per species on each batch",    "90"],
+                ["Target Temp",     "Optional. Used for a new batch only when its species has no targets. Blank = no target",  "72"],
+                ["Target Humidity", "Optional. Same rule as Target Temp. An incubation chamber can leave it blank",    "90"],
                 ["Notes",           "Optional — substrate type, hole density, etc.",                "--"],
             ],
             col_widths=[4*cm, 7*cm, 5.2*cm],
@@ -607,7 +541,10 @@ def build():
           "<b>Chambers</b> page in the navigation bar. "
           "Each chamber has its own name, location, type, and default targets. "
           "When you have more than one chamber, each batch card on the Batches page "
-          "and Dashboard shows the assigned chamber name below the species line."),
+          "and Dashboard shows the assigned chamber name below the species line. "
+          "If you start blocks yourself, also add an incubation chamber (type "
+          "<b>Incubation Chamber</b>, e.g. INC-1): new blocks from Quick entry go there "
+          "first (see Section 7.1)."),
     ]
 
     story += [
@@ -644,8 +581,17 @@ def build():
         sp(4),
         code_block(["python seed_data.py --sandbox"]),
         sp(4),
-        p("Running the same command without <b>--sandbox</b> seeds the production database instead. "
+        p("The command creates the sandbox file and its full schema from nothing if it is "
+          "missing, so it also works on a fresh install. "
           "The sandbox schema is identical to production — every feature works the same way."),
+        sp(6),
+        callout(
+            "seed_data.py <b>deletes every batch, flush, environment reading and sale</b> in the "
+            "database it targets before adding test data (chambers are kept). Always pass "
+            "<b>--sandbox</b>. Without it, the script targets your production database and "
+            "wipes your real records.",
+            label="Warning:", color=RED_BG, border=RED_BORDER
+        ),
         sp(6),
         callout(
             "Switching databases does not restart the server. The toggle takes effect "
@@ -824,8 +770,9 @@ def build():
         h2("4.4  Chambers"),
         p("The <b>Chambers</b> page (navigation bar, between Batches and Supplies) is where you "
           "manage all your fruiting and colonization environments. "
-          "Each chamber has a name, optional location and type, and default target "
-          "temperature and humidity that pre-fill new batches."),
+          "Each chamber has a name, optional location and type, and optional target "
+          "temperature and humidity. A new batch uses the chamber's targets only when its "
+          "species has none (see Target Temp in Section 6.1)."),
         sp(8),
         h3("Adding a Chamber"),
         p("Click <b>+ Add Chamber</b> at the top-right of the Chambers page. "
@@ -837,7 +784,30 @@ def build():
         p("Click the <b>Edit</b> button on any row of the Chambers list "
           "to update its name, location, type, targets, or notes. "
           "Changes to default targets affect new batches only — "
-          "existing batch targets are not modified."),
+          "existing batch targets are not modified. "
+          "Leaving a target blank means the chamber has no target (an incubation room "
+          "usually has no humidity target)."),
+        sp(8),
+        h3("Incubation Chambers"),
+        p("A chamber whose type starts with <b>Incubation</b> (pick <b>Incubation Chamber</b> "
+          "from the type list) is where colonizing blocks live. It is offered for new blocks "
+          "in Quick entry and never as a fruiting chamber. Its dashboard tab lists the blocks "
+          "still colonizing, and it does not raise fruiting alerts. "
+          "See Section 7.1 for the full incubation-to-fruiting workflow."),
+        sp(8),
+        h3("Retiring a Chamber"),
+        p("When a tent or room is taken down, open <b>Edit</b> and set the <b>Retired</b> date. "
+          "A retired chamber:"),
+        sp(4),
+        *bullet([
+            "is hidden from the dashboard chamber tabs, Quick entry and the new-batch forms",
+            "raises no environment alerts",
+            "stays in history: the Chambers list, past batches and sensor mappings still show it, "
+            "marked <b>(retired)</b> with its date",
+            "cannot be retired while it still holds open blocks: move or close them first",
+        ]),
+        sp(4),
+        p("Clear the Retired date to bring the chamber back."),
         sp(8),
         h3("Chamber on Batch Cards"),
         p("Each batch card on the Batches page shows the assigned chamber name "
@@ -857,7 +827,8 @@ def build():
           "happening in your setup. When you have more than one chamber, pill-shaped tabs "
           "appear below the page header — click any tab to switch the entire dashboard "
           "(stats, environment strip, batch grid, harvest forecast, and recent flushes) "
-          "to that chamber. With a single chamber the tabs are hidden."),
+          "to that chamber. With a single chamber the tabs are hidden. "
+          "Retired chambers get no tab (see Section 4.4)."),
         sp(8),
         h3("Stats Row"),
         p("Four summary cards across the top show stats for the selected chamber:"),
@@ -894,6 +865,7 @@ def build():
                 ["Green",  "Reading is within an acceptable range of target"],
                 ["Amber",  "Temperature is more than 3F from target -- worth checking"],
                 ["Red",    "Humidity is below 80% -- mist your chamber now"],
+                ["No target", "Shown for humidity when the chamber has no humidity target (common for an incubation room)"],
             ],
             col_widths=[3*cm, 13.2*cm],
         ),
@@ -903,6 +875,8 @@ def build():
           "Colonizing, Colonized, Pinning, Fruiting, or Resting. "
           "Done, contaminated, and aborted batches are excluded so retired blocks "
           "do not clutter the working view. "
+          "Blocks are placed by stage: a colonizing block shows under its incubation "
+          "chamber's tab, and a block from Colonized on shows under its fruiting chamber. "
           "Each card shows the batch label, species and strain, assigned chamber name, "
           "substrate composition summary, and four live metrics: "
           "<b>Days</b> since inoculation, <b>Flushes</b> logged, <b>Yield</b> in grams, "
@@ -950,9 +924,9 @@ def build():
         ),
         sp(6),
         callout(
-            "By March 2027, this table becomes your market planning tool: "
-            "sort active blocks by projected date to confirm whether enough volume "
-            "will be in harvest window simultaneously to commit to a market date.",
+            "Once several blocks are running, use this table for market planning: "
+            "sort active blocks by projected date to check whether enough volume "
+            "will be in its harvest window at the same time before committing to a date.",
             label="Planning use:", color=AMBER_BG, border=AMBER_BORDER
         ),
     ]
@@ -974,20 +948,25 @@ def build():
           "and aborted batches — click the chevron to expand it. "
           "Retired cards display at reduced opacity with a dashed border, and link to the full "
           "Batch Detail page so flush history, yield, and BE% data remain accessible. "
-          "The contamination rate gate queries the database directly and is unaffected by "
-          "what is visible on screen."),
+          "Report figures such as the contamination rate are computed from the database "
+          "and are unaffected by what is visible on screen."),
         sp(8),
         h2("6.1  Adding a Batch"),
         p("From the Batches page or Dashboard, click <b>+ New Batch</b>. "
-          "The form is divided into four sections."),
+          "The form is divided into four sections. "
+          "For a quick log from the grow room, or to start a block in the incubation room "
+          "with no fruiting chamber yet, use <b>Quick entry</b> instead (Section 7.3); "
+          "this full form always assigns a fruiting chamber."),
         sp(6),
         h3("Identity Fields"),
         callout(
             "<b>Select Species first</b> — the form will auto-generate a consistent Batch Label "
-            "in the format <b>[SPECIES CODE]-[NNN]</b> (e.g. BO-001, LM-003, SHI-002) "
+            "in the format <b>[SPECIES CODE]-[NNN]</b> (e.g. BO-001, KO-006, SHI-002) "
             "as soon as you make a selection. You can edit the label afterwards if needed. "
+            "The suggestion uses the same code rule as Quick entry, so a species gets the same "
+            "code everywhere. "
             "If your species is not in the dropdown, choose <b>Other / Custom</b> and type the name — "
-            "a code will be derived from the initials, and <b>the species is permanently added to the dropdown</b> "
+            "it gets a unique automatic code, and <b>the species is permanently added to the dropdown</b> "
             "for all future batches. No management screen is needed — it accumulates automatically as you use it.",
             label="How labels work:", color=BLUE_BG, border=BLUE_BORDER
         ),
@@ -996,14 +975,15 @@ def build():
             ["Field", "Required", "Notes"],
             [
                 ["Species",                   "Yes",
-                 "Select from the dropdown. Starts with 19 built-in species; grows automatically "
+                 "Select from the dropdown. Starts with 22 built-in species; grows automatically "
                  "as you add custom ones. Drives the batch label code and ensures consistent naming. "
                  "If your species is not listed, choose Other / Custom and type the name — "
                  "it is saved to the dropdown permanently so it appears as a standard option on every future batch. "
                  "See the species code table below for all pre-defined entries."],
                 ["Batch Label",               "Yes",
                  "Auto-filled from species in the format [CODE]-[NNN]. "
-                 "Each species has its own counter: BO-001, BO-002... are all Blue Oyster batches. "
+                 "Each code has its own counter (the highest number used so far plus one): "
+                 "BO-001, BO-002... are all Blue Oyster batches. "
                  "Edit if you need a custom label."],
                 ["Strain",                    "No",  "Elm Oyster, WR-100, HK35"],
                 ["Inoculation Date",          "No",
@@ -1015,12 +995,11 @@ def build():
                  "rather than leaving it at Colonizing."],
                 ["Fruiting Chamber Date",     "No",
                  "The date the block was placed into the fruiting chamber (e.g. your SGFC). "
-                 "This field is also used by the AI briefing agent as the definitive signal "
-                 "that a block is in the chamber: if this date is set, the agent applies "
-                 "fruiting environment guardrails regardless of the batch status; "
-                 "if it is blank, the block is treated as not yet in the chamber. "
-                 "This matters most for sourced blocks that are cold-shocking — leave this "
-                 "field blank during cold shock and set it the day the block enters the SGFC. "
+                 "Quick entry's Move to fruiting fills it in for you. "
+                 "The AI briefing agent decides whether a block is in its fruiting chamber "
+                 "from its <b>status</b> (stage = location): Colonizing means the incubation "
+                 "room; Colonized and later means the fruiting chamber, with fruiting "
+                 "guardrails. "
                  "Displayed under the Colonizing step on the Batch Detail lifecycle timeline."],
                 ["Sourced / Pre-made Block",  "No",
                  "Check this if the block was purchased from a supplier (e.g. North Spore) "
@@ -1029,12 +1008,10 @@ def build():
                  "sourced blocks arrive fully colonized, ready to initiate fruiting conditions. "
                  "Use the <b>Pins Forming</b> button on the Batch Detail page when pins appear, "
                  "or update status to Pinning manually. "
-                 "If you are cold-shocking the block before placing it in the chamber, "
-                 "leave status as Colonized and leave Fruiting Chamber Date blank — "
-                 "set the Fruiting Chamber Date the day the block enters the SGFC. "
-                 "The AI briefing agent uses the Fruiting Chamber Date (not status alone) "
-                 "to determine whether a block is in the chamber: a block with no "
-                 "Fruiting Chamber Date is treated as pre-chamber regardless of status. "
+                 "If you are cold-shocking the block before it goes into the chamber, "
+                 "log the shock in the <b>Cold Shocks</b> panel (Section 6.9) and leave "
+                 "Date Out blank until it is done: the AI briefing agent treats a block with "
+                 "an open cold shock as temporarily out of the chamber. "
                  "The agent will not flag missing substrate composition, sterilization, "
                  "or spawn details — those fields are not applicable for sourced blocks. "
                  "You may still enter estimated dry weight and moisture if known; they will be "
@@ -1043,8 +1020,12 @@ def build():
                 ["Fruiting Chamber",          "No",
                  "Which chamber this batch will fruit in. "
                  "When you have more than one chamber configured, a dropdown appears so you can "
-                 "assign the batch to any chamber — not just the primary one. "
+                 "assign the batch to any active chamber — not just the primary one. "
+                 "Retired chambers are not offered. "
                  "If only one chamber exists, it is assigned automatically. "
+                 "On the edit form, a block still in incubation shows "
+                 "<b>— none yet (in incubation) —</b>; leave it so until the block moves "
+                 "(Move to fruiting, Section 7.4). "
                  "The Chamber Fit Analysis card (see below) recommends the best option "
                  "as soon as you select a species."],
                 ["Colonization Chamber",      "No",
@@ -1062,11 +1043,13 @@ def build():
                  "the hint below the field shows the species default and displays a "
                  "<b>Customized</b> badge if you change the value. "
                  "Clearing the field and re-selecting the species restores the default. "
-                 "See Growing Reference for species-specific ranges."],
+                 "<b>Left blank</b>, it is resolved when you save: the species' targets first, "
+                 "else the fruiting chamber's targets, else no target at all (never a silent "
+                 "72 / 90). See <b>How Targets Are Chosen</b> below."],
                 ["Target Humidity",           "No",
                  "Ideal RH % for this species. "
                  "Auto-filled from species defaults when you select a species — "
-                 "same <b>Customized</b> badge behavior as Target Temp above. "
+                 "same <b>Customized</b> badge and blank-field behavior as Target Temp above. "
                  "Drives the dashed reference lines on the Environment History chart "
                  "and on the batch-scoped environment chart on the Batch Detail page."],
                 ["Status",                    "No",  "Defaults to Colonizing"],
@@ -1091,9 +1074,34 @@ def build():
             label="New:", color=GREEN_BG, border=GREEN_LIGHT
         ),
         sp(10),
+        h3("How Targets Are Chosen"),
+        p("Every new block records its fruiting targets, a colonizing temperature, and where "
+          "the targets came from:"),
+        sp(4),
+        *bullet([
+            "<b>Species first</b>: the built-in species list, then the Species table "
+            "(Section 25). Names match regardless of case, apostrophes or extra spaces, and "
+            "by whole words (\"Velvet Pioppino\" finds the Pioppino entry).",
+            "<b>Then the chamber</b>: the fruiting chamber's own targets, if it has both.",
+            "<b>Else</b> no target (regular form) or 72 F / 90 % marked as defaults "
+            "(Quick entry's Move to fruiting and the CLI).",
+            "A species whose fruiting temperature range is wider than 20 F is too vague to use, "
+            "so the chamber (or default) is used instead.",
+            "The <b>colonizing temperature</b> comes from the species' colonization range, "
+            "when it has one, and shows on the Batch Detail page as <b>Colonizing Temp</b>.",
+            "Targets you type yourself are kept as <b>manual</b>; the Batch Detail page marks "
+            "targets that are only defaults with <b>Targets: default</b>.",
+        ]),
+        sp(4),
+        p("The same name matching is used everywhere a species is looked up: the Batch "
+          "Detail page, the chamber fit suggestion, the harvest forecast, environment alerts "
+          "and the AI briefing."),
+        sp(10),
         h3("Species Code Reference"),
-        p("The following codes are pre-defined. Any species not in this list gets a code "
-          "derived automatically from its initials (e.g. Cordyceps Militaris → CM)."),
+        p("The ten block codes in Section 7.3 (LP, LPAW, LM, BO, PPO, KO, REI, VP, SNO, GEN) "
+          "always win. The codes below are used for the other built-in species when free. "
+          "Any other species gets a unique automatic code, normally its initials (Birch Polypore gives BP), or, if that is taken, "
+          "the initials plus more letters of the last word (BPO, BPOL); once a species has labels, it keeps that code."),
         sp(6),
         data_table(
             ["Species", "Code", "Species", "Code"],
@@ -1238,9 +1246,11 @@ def build():
             ["Stage",        "Badge Color", "What It Means"],
             [
                 ["Colonizing",   "Amber",
-                 "Mycelium is actively spreading. Keep in a dark, warm location (75-80F optimal)."],
+                 "Mycelium is actively spreading. The block is in the incubation room "
+                 "(dark and warm; the species' colonizing temperature is shown on the Batch Detail page)."],
                 ["Colonized",    "Blue",
-                 "Substrate is fully covered. Ready to initiate fruiting conditions."],
+                 "Substrate is fully covered and the block is in a fruiting chamber. "
+                 "Quick entry's Move to fruiting sets this status (Section 7.4)."],
                 ["Pinning",      "Purple",
                  "Tiny pin heads are forming. Maintain high humidity and good FAE."],
                 ["Fruiting",     "Green",
@@ -1322,6 +1332,17 @@ def build():
           "It shows the lifecycle timeline, substrate and spawn summary, flush log, sales, "
           "a scoped environment chart, and a discussion log — "
           "all in one place without switching screens."),
+        sp(6),
+        *bullet([
+            "<b>Previous / next arrows</b> at the left and right edges of the screen step to "
+            "the neighbouring batch (in the order batches were added). The left and right "
+            "arrow keys do the same when you are not typing in a field.",
+            "The batch details show the fruiting targets, the <b>Colonizing Temp</b> when the "
+            "species has one, and <b>Targets: default</b> when no species or chamber targets "
+            "were found (see How Targets Are Chosen in Section 6.1).",
+            "A block still in incubation has no fruiting chamber yet; its environment charts "
+            "use the incubation chamber's readings.",
+        ]),
         sp(10),
         h3("Environment Charts"),
         p("Three stacked line charts show environment readings for the period the batch has been "
@@ -1542,10 +1563,207 @@ def build():
     story.append(PageBreak())
 
     # ══════════════════════════════════════════════════════════════════════
+    # 7. QUICK ENTRY (PHONE) AND THE INCUBATION WORKFLOW
+    # ══════════════════════════════════════════════════════════════════════
+    story += [
+        h1("7. Quick Entry (Phone)"),
+        rule(),
+        p("The <b>Quick</b> page is one phone-sized screen for the four things you log most "
+          "often in the grow room: a <b>new block</b>, <b>moving a block to fruiting</b>, a "
+          "<b>harvest</b>, and a <b>block that has ended</b>. Open it with the green "
+          "<b>Quick</b> button at the right end of the navigation bar, or go straight to "
+          "<b>/quick</b>. Each action is a card you open with one tap; the fields and buttons "
+          "are sized for a thumb."),
+        sp(6),
+        callout(
+            "The server listens on your local network, so a phone on the same Wi-Fi can open "
+            "<b>http://&lt;computer's IP address&gt;:5000/quick</b>. Add it to the phone's home "
+            "screen for one-tap access. The app has no login, so keep it on a network you trust.",
+            label="From your phone:", color=BLUE_BG, border=BLUE_BORDER
+        ),
+        sp(10),
+        h2("7.1  Incubation and Fruiting: Stage = Location"),
+        p("The tracker treats a block's stage as where it physically is:"),
+        sp(4),
+        data_table(
+            ["Stage", "Where the block is", "What the tracker stores"],
+            [
+                ["Colonizing",
+                 "The incubation room (a chamber whose type starts with <b>Incubation</b>, "
+                 "e.g. <b>INC-1</b>)",
+                 "Colonization chamber = the incubator; <b>no fruiting chamber yet</b>"],
+                ["Colonized and later",
+                 "A fruiting chamber (e.g. a <b>Martha tent</b> or SGFC)",
+                 "Fruiting chamber = the tent; Fruiting Chamber Date = the day it moved"],
+            ],
+            col_widths=[3.2*cm, 6.2*cm, 6.8*cm],
+        ),
+        sp(6),
+        *bullet([
+            "Add at least one incubation chamber on the <b>Chambers</b> page (type "
+            "<b>Incubation Chamber</b>) before logging new blocks from Quick entry. "
+            "Its humidity target can stay blank.",
+            "The <b>Dashboard</b> places each open block by stage: colonizing blocks show "
+            "under the incubation chamber's tab, everything else under its fruiting chamber.",
+            "<b>Environment alerts</b> only watch blocks whose fruiting chamber is the chamber "
+            "being read, against fruiting ranges, so the incubation room does not raise "
+            "fruiting alerts (see Section 14).",
+            "A block moves from incubation to fruiting with <b>Move to fruiting</b> (Section 7.4).",
+        ]),
+        sp(10),
+        h2("7.2  How a Save Works"),
+        data_table(
+            ["Behavior", "Detail"],
+            [
+                ["Saves once",
+                 "Every form carries a one-time token. A double tap, a resend after a bad "
+                 "signal, or the browser's back-and-resubmit saves only once; the second try "
+                 "shows <b>Already saved: this form was sent before.</b>"],
+                ["All or nothing",
+                 "Each save writes its rows and one entry-log line in a single transaction. "
+                 "If anything is wrong, a red message explains it and ends with "
+                 "<b>Nothing was saved.</b>"],
+                ["Confirmation",
+                 "A green message names what was written and its log number, e.g. "
+                 "<i>Added KO-006 to INC-1. Targets 60 F / 90 % RH (species), colonizing 70 F. Saved (log #12).</i>"],
+                ["Expired form",
+                 "If the page was open a long time or your browser session ended, the save is "
+                 "refused with <i>This form has expired</i>. Reload the page and try again."],
+            ],
+            col_widths=[3.2*cm, 13*cm],
+        ),
+        sp(10),
+        h2("7.3  New Block"),
+        data_table(
+            ["Field", "Notes"],
+            [
+                ["Species",
+                 "Your ten block codes come first under <b>Your species</b>; each option shows "
+                 "the next label, e.g. <i>KO · King Oyster (next KO-006)</i>. Below them, "
+                 "<b>All species</b> lists the rest of the species table with automatic codes. "
+                 "A name close to one of yours is marked <i>like CODE</i>; pick from Your "
+                 "species when it is one of yours. Type in the filter box to narrow the list "
+                 "(case, apostrophes and extra spaces are ignored)."],
+                ["Source",
+                 "<b>Own</b> or <b>Bought</b>. Bought marks the block as a sourced block."],
+                ["Wet weight (g each)",
+                 "Required, 1 to 20 000 g. Stored on the block and added to its "
+                 "discussion log as <i>Wet weight at logging: ... g (quick entry)</i>."],
+                ["How many",
+                 "1 to 24 identical blocks in one save; they get consecutive labels "
+                 "(KO-006, KO-007, ...)."],
+                ["Incubation chamber",
+                 "Shown only when you have more than one active incubation chamber. With one "
+                 "it is used automatically; with none the save is refused until you add one."],
+                ["Date",
+                 "Defaults to today. Sets the inoculation and colonization start dates."],
+            ],
+            col_widths=[3.6*cm, 12.6*cm],
+        ),
+        sp(6),
+        p("What a new block gets:"),
+        sp(4),
+        *bullet([
+            "Status <b>Colonizing</b>, in the incubation chamber, with <b>no fruiting chamber</b>.",
+            "A label of <b>[CODE]-[NNN]</b>: the highest number already used for that code "
+            "plus one, three digits.",
+            "Fruiting targets from the species only. If the species has no usable targets "
+            "they stay blank until the move to fruiting.",
+            "A <b>colonizing temperature</b> target from the species, when it has one "
+            "(shown on the Batch Detail page as <b>Colonizing Temp</b>).",
+            "Substrate, spawn and sterilization fields are left empty; fill them in later "
+            "with <b>Edit Batch</b> if you want them.",
+        ]),
+        sp(8),
+        h3("Block Codes"),
+        p("These ten codes are fixed. Every other species gets a unique automatic code (see "
+          "Section 6.1); the regular <b>+ New Batch</b> label suggestion uses the same rule, "
+          "so a species gets the same code everywhere."),
+        sp(6),
+        data_table(
+            ["Code", "Species", "Code", "Species"],
+            [
+                ["LP",   "Lion's Pride",                      "KO",  "King Oyster"],
+                ["LPAW", "Lion's Paw",                        "REI", "Reishi"],
+                ["LM",   "Lion's Mane (strain unknown)",      "VP",  "Velvet Pioppino"],
+                ["BO",   "Blue Oyster",                       "SNO", "Snow Oyster"],
+                ["PPO",  "Princess Pearl Oyster",             "GEN", "Golden Enoki"],
+            ],
+            col_widths=[1.8*cm, 6.3*cm, 1.8*cm, 6.3*cm],
+        ),
+        sp(10),
+        h2("7.4  Move to Fruiting"),
+        p("Use this the day a colonized block leaves the incubation room."),
+        sp(6),
+        data_table(
+            ["Field", "Notes"],
+            [
+                ["Colonizing block",
+                 "Lists open colonizing blocks with species, days in, and the incubator they "
+                 "are in. Only colonizing blocks can move."],
+                ["Fruiting chamber",
+                 "Active chambers that are not incubation chambers."],
+                ["Move date",
+                 "Defaults to today; cannot be before the block went in."],
+            ],
+            col_widths=[3.6*cm, 12.6*cm],
+        ),
+        sp(6),
+        p("The move sets, in one step: the fruiting chamber, status <b>Colonized</b>, the "
+          "colonized date and the <b>Fruiting Chamber Date</b> (both the move date), and the "
+          "fruiting targets: the species' targets, else the tent's own targets, else 72 F / "
+          "90 % marked as defaults. Targets you typed yourself on the batch form are kept. "
+          "The confirmation says how many days the block spent colonizing."),
+        sp(10),
+        h2("7.5  Harvest"),
+        p("Pick any open block, enter the weight in grams and the harvest date. The flush "
+          "number is always the next one, the pinning date comes from the last time the block "
+          "was set to Pinning (if ever), and the block moves to <b>Resting</b> with its totals "
+          "updated, exactly as <b>+ Log Flush</b> does (Section 8). Quality rating and notes "
+          "are not asked for; add them later from the Batch Detail page."),
+        sp(10),
+        h2("7.6  Block Ended"),
+        data_table(
+            ["Field", "Notes"],
+            [
+                ["Block", "Any open block."],
+                ["Outcome",
+                 "<b>Done</b> (sets the block end date), <b>Contam.</b> (status Contaminated; "
+                 "add a Contamination Event on the Batch Detail page for the type), or "
+                 "<b>Tossed</b> (status Aborted, with today as the abort date)."],
+                ["Note", "Optional. Goes to the block's discussion log."],
+                ["Photo",
+                 "Optional. JPG, PNG, HEIC or WEBP, up to 25 MB. Saved in a private folder "
+                 "outside the repo (inbox/photos under the folder named by the "
+                 "<b>MUSHROOM_OPS_DIR</b> environment variable); the file name is added to the "
+                 "discussion log."],
+            ],
+            col_widths=[3.6*cm, 12.6*cm],
+        ),
+        sp(6),
+        callout(
+            "Photos are off (the card says <i>Photos are off</i>) unless MUSHROOM_OPS_DIR is set "
+            "to a folder outside the app folder before the app starts. Set it as a Windows "
+            "user environment variable and restart the app.",
+            label="Photos:", color=AMBER_BG, border=AMBER_BORDER
+        ),
+        sp(10),
+        h2("7.7  Entry Log"),
+        p("Every Quick entry save is also recorded in the <b>Entry log</b> (link at the "
+          "bottom of the Quick page, or <b>/quick/log</b>). It is read-only and lists the "
+          "last 14 days by default (7, 30 and 90 day links at the top), newest first: label, "
+          "action, the values saved, the rows written and the time. Use it for a weekly "
+          "review of what was logged from the phone. Fix mistakes on the regular edit pages, "
+          "or with a reviewed change set (see Data &amp; Backup in Section 29)."),
+    ]
+
+    story.append(PageBreak())
+
+    # ══════════════════════════════════════════════════════════════════════
     # 7. LOGGING FLUSHES
     # ══════════════════════════════════════════════════════════════════════
     story += [
-        h1("7. Logging Flushes"),
+        h1("8. Logging Flushes"),
         rule(),
         p("A <b>Flush</b> is a single harvest event from a batch. "
           "Each batch can have many flushes. Log every picking event -- "
@@ -1616,7 +1834,7 @@ def build():
     # 8. SALES TRACKING
     # ══════════════════════════════════════════════════════════════════════
     story += [
-        h1("8. Sales Tracking"),
+        h1("9. Sales Tracking"),
         rule(),
         p("The Sales module lets you record every transaction and calculate revenue from "
           "your harvest. Navigate to <b>Sales</b> in the top navigation to view all transactions, "
@@ -1681,7 +1899,7 @@ def build():
     # 9. EDITING AND DELETING RECORDS
     # ══════════════════════════════════════════════════════════════════════
     story += [
-        h1("9. Editing and Deleting Records"),
+        h1("10. Editing and Deleting Records"),
         rule(),
         p("Every record in the tracker can be corrected or removed after the fact. "
           "Edit/Delete controls appear inline — no separate admin screen is needed."),
@@ -1752,7 +1970,7 @@ def build():
     # 10. LOGGING ENVIRONMENT READINGS (renumbered)
     # ══════════════════════════════════════════════════════════════════════
     story += [
-        h1("10. Logging Environment Readings"),
+        h1("11. Logging Environment Readings"),
         rule(),
         p("Regular environment logging is the most important daily habit in this system. "
           "It lets you correlate conditions with pinning outcomes and yield results over time. "
@@ -1808,7 +2026,7 @@ def build():
     # ══════════════════════════════════════════════════════════════════════
     story += [
         sp(12),
-        h1("11. Environment History"),
+        h1("12. Environment History"),
         rule(),
         p("The Environment page shows a dual-axis line chart plotting temperature (amber) "
           "and humidity (blue) for a selectable date and time range. "
@@ -1840,7 +2058,7 @@ def build():
           "If you can see pinning events on the batch detail pages, try to correlate "
           "them with specific environmental conditions to find your personal recipe."),
         sp(10),
-        h2("11.1  Chart Controls"),
+        h2("12.1  Chart Controls"),
         p("A control bar above the chart lets you zoom into any time window and adjust "
           "the resolution to match your sensor's data density."),
         sp(6),
@@ -1872,7 +2090,7 @@ def build():
 
     story += [
         sp(10),
-        h2("11.2  All Readings Table"),
+        h2("12.2  All Readings Table"),
         p("Below the chart, the <b>All Readings</b> panel lists every stored environment reading "
           "in reverse-chronological order. The table is collapsible and paginated so it stays "
           "manageable as your reading count grows. "
@@ -1898,7 +2116,7 @@ def build():
 
     story += [
         sp(10),
-        h2("11.3  Govee Sensor Integration"),
+        h2("12.3  Govee Sensor Integration"),
         p("The app supports two complementary ways to get Govee sensor data into the "
           "environment log: <b>automatic API polling</b> for live data going forward, "
           "and <b>CSV import</b> for backfilling historical gaps."),
@@ -1925,15 +2143,17 @@ def build():
                 ["3 — Save Mappings",
                  "Click <b>Save Mappings</b> to store the configuration. "
                  "The app will now poll all enabled sensors every <b>10 minutes</b> "
-                 "automatically whenever the server is running."],
+                 "automatically whenever the server is running, logging each sensor's reading "
+                 "once per poll. The database is held only briefly while readings are written, "
+                 "so pages stay responsive during a poll."],
                 ["Sync Now",
                  "Click <b>Sync Now</b> to immediately pull a reading from all enabled sensors "
                  "without waiting for the next scheduled poll. Useful after first setup or "
                  "after a server restart."],
                 ["Deduplication",
-                 "A reading is skipped if one already exists for the same chamber and shelf "
-                 "within the last 8 minutes, preventing duplicates when Sync Now is "
-                 "clicked close to a scheduled poll."],
+                 "A sensor is skipped if a reading already exists for the same chamber and shelf "
+                 "within the last 8 minutes, so clicking Sync Now right after a scheduled poll "
+                 "skips just the sensors that were already logged."],
             ],
             col_widths=[3.5*cm, 12.7*cm],
         ),
@@ -1981,14 +2201,14 @@ def build():
     # 12. LIGHT CONTROL
     # ══════════════════════════════════════════════════════════════════════
     story += [
-        h1("12. Light Control"),
+        h1("13. Light Control"),
         rule(),
         p("The <b>Lights</b> page (nav bar) lets you control Govee smart lights and plugs "
           "directly from the tracker — no need to open the Govee app. "
           "Devices are discovered automatically from your Govee account once you click "
           "<b>Refresh Devices</b> on the Sensor Setup page."),
         sp(10),
-        h2("12.1  Device Setup"),
+        h2("13.1  Device Setup"),
         p("For each light or smart plug, assign a <b>Chamber</b> and a <b>Role</b> "
           "(Light, Mister, Fan, or Heater), then click <b>Save Settings</b>. "
           "Once mapped, the device appears in the Live Control panel and on the dashboard."),
@@ -2006,13 +2226,14 @@ def build():
             col_widths=[2.5*cm, 5*cm, 8.7*cm],
         ),
         sp(10),
-        h2("12.2  Live Control"),
+        h2("13.2  Live Control"),
         p("The <b>Live Control</b> panel shows every mapped device with its current on/off state "
           "and a toggle button. Power states are cached in the database and refreshed by the "
           "10-minute Govee sync. Click <b>Refresh States</b> to force an immediate update "
-          "without waiting for the next poll."),
+          "without waiting for the next poll. "
+          "Lights also have a <b>Brightness</b> slider (1-100%) with a <b>Set</b> button."),
         sp(10),
-        h2("12.3  Light Schedules"),
+        h2("13.3  Light Schedules"),
         p("Each device can have a daily on/off schedule. Enter the on and off times "
           "(24-hour format) in the <b>Light Schedules</b> panel and click <b>Save Schedule</b>. "
           "The schedule takes effect immediately — no server restart needed. "
@@ -2020,7 +2241,7 @@ def build():
           "A schedule badge showing the on and off times appears on the dashboard "
           "next to the toggle for that device."),
         sp(10),
-        h2("12.4  Dashboard Light Strip"),
+        h2("13.4  Dashboard Light Strip"),
         p("When at least one light or switch is mapped to the current chamber, "
           "a light strip appears below the environment readings on the Dashboard. "
           "Each device shows its role label, a colored dot (green = on, grey = off), "
@@ -2034,18 +2255,23 @@ def build():
     # 13. ENVIRONMENT ALERTS
     # ══════════════════════════════════════════════════════════════════════
     story += [
-        h1("13. Environment Alerts"),
+        h1("14. Environment Alerts"),
         rule(),
         p("The <b>Alerts</b> page (bell icon in the nav bar) configures push notifications "
           "and email alerts when a chamber's environment goes out of range for a sustained period. "
           "Alerts are evaluated after every Govee sensor sync (~10 minutes)."),
         sp(10),
-        h2("13.1  How It Works"),
+        h2("14.1  How It Works"),
         *bullet([
-            "Each new reading is compared against the fruiting temperature and humidity range "
-            "for every active batch in that chamber.",
+            "Each new reading is compared against the fruiting temperature, humidity and CO2 "
+            "range of every open block whose <b>fruiting chamber</b> is that chamber. "
+            "The range comes from the block's species, matched the same way as everywhere "
+            "else in the app.",
+            "Colonizing blocks in the incubation room have no fruiting chamber yet, so the "
+            "incubation chamber raises no fruiting alerts. Retired chambers raise none either.",
             "If a reading is out of range, a <b>streak counter</b> for that parameter increments.",
-            "When the streak reaches <b>3 consecutive readings (~30 minutes)</b>, "
+            "When the streak reaches <b>3 consecutive out-of-range readings for that chamber "
+            "(about 30 minutes at the 10-minute poll)</b>, "
             "one alert is fired — both a push notification and an email.",
             "The alert is not repeated while the chamber stays out of range. "
             "Once the reading recovers, the streak and alert flag reset automatically, "
@@ -2054,7 +2280,7 @@ def build():
             "target midpoint, to avoid false positives from normal variation.",
         ]),
         sp(10),
-        h2("13.2  Configuration"),
+        h2("14.2  Configuration"),
         data_table(
             ["Setting", "Description"],
             [
@@ -2078,7 +2304,7 @@ def build():
             col_widths=[3.5*cm, 12.7*cm],
         ),
         sp(10),
-        h2("13.3  Alert State Table"),
+        h2("14.3  Alert State Table"),
         p("The bottom of the Alerts page shows the current streak count and alerted status "
           "for each chamber and parameter. A streak of 0 means the last reading was in range. "
           "A red streak count means an alert has been sent and the parameter is still out of range. "
@@ -2091,7 +2317,7 @@ def build():
     # (old 11) REPORTS — now 14
     # ══════════════════════════════════════════════════════════════════════
     story += [
-        h1("14. Reports"),
+        h1("15. Reports"),
         rule(),
         p("The Report page is the analytical center of the system. "
           "It aggregates all your batch, flush, environment, and sales data "
@@ -2150,7 +2376,7 @@ def build():
           "and a breakdown of transaction count by destination "
           "(farmers market, restaurant, CSA, personal use, etc.)."),
         sp(10),
-        h2("14.1  P&L Summary"),
+        h2("15.1  P&L Summary"),
         p("A four-panel card below the environment and sales cards shows a live "
           "<b>Profit &amp; Loss summary</b> for the entire operation:"),
         sp(6),
@@ -2184,7 +2410,7 @@ def build():
             label="Note:", color=BLUE_BG, border=BLUE_BORDER
         ),
         sp(10),
-        h2("14.2  Real vs Theoretical Toggle"),
+        h2("15.2  Real vs Theoretical Toggle"),
         p("A two-button toggle in the top-right corner of the P&L card switches the "
           "Revenue, Net Profit, and Net $/hr panels between two views:"),
         sp(6),
@@ -2220,7 +2446,7 @@ def build():
             label="Note:", color=AMBER_BG, border=AMBER_BORDER
         ),
         sp(14),
-        h2("14.3  Sourced-Block BE% Filter"),
+        h2("15.3  Sourced-Block BE% Filter"),
         p("The BE% Ranking table header includes a three-button filter: "
           "<b>All</b> / <b>Sourced</b> / <b>Self-inoculated</b>. "
           "Clicking a filter hides non-matching rows and re-numbers ranks within the visible set. "
@@ -2258,7 +2484,7 @@ def build():
             label="Visual:"
         ),
         sp(14),
-        h2("14.4  Contamination Report Breakdown"),
+        h2("15.4  Contamination Report Breakdown"),
         p("Below the P&L card, the Report page shows a <b>Contamination Analysis</b> section. "
           "It is driven entirely by events logged through the Contamination Events panel "
           "on each Batch Detail page."),
@@ -2292,7 +2518,7 @@ def build():
     # 12. AI DAILY BRIEFING
     # ══════════════════════════════════════════════════════════════════════
     story += [
-        h1("15. AI Daily Briefing"),
+        h1("16. AI Daily Briefing"),
         rule(),
         p("The AI Daily Briefing is a one-page status report generated by Claude that analyzes "
           "all your active batches and environmental data and returns a prioritized list of "
@@ -2303,7 +2529,7 @@ def build():
 
     story += [
         sp(10),
-        h2("15.1  What It Does"),
+        h2("16.1  What It Does"),
         p("Each time a briefing runs, the system collects a full snapshot of your grow:"),
         sp(4),
         *bullet([
@@ -2329,7 +2555,7 @@ def build():
 
     story += [
         sp(10),
-        h2("15.2  Requirements"),
+        h2("16.2  Requirements"),
         p("The briefing agent requires two dependencies and one environment variable:"),
         sp(6),
         data_table(
@@ -2358,7 +2584,7 @@ def build():
 
     story += [
         sp(10),
-        h2("15.3  The Briefing Dashboard"),
+        h2("16.3  The Briefing Dashboard"),
         p("Navigate to <b>Briefing</b> in the top navigation bar. "
           "The page shows the most recent briefing for today, or the most recent date "
           "that has one."),
@@ -2380,7 +2606,7 @@ def build():
 
     story += [
         sp(10),
-        h2("15.4  Running a Briefing"),
+        h2("16.4  Running a Briefing"),
         sp(4),
         data_table(
             ["Method", "How", "When It Runs"],
@@ -2409,7 +2635,7 @@ def build():
 
     story += [
         sp(10),
-        h2("15.5  Reading the Output"),
+        h2("16.5  Reading the Output"),
         p("The briefing is divided into five sections:"),
         sp(6),
         data_table(
@@ -2438,14 +2664,18 @@ def build():
                  "so a Shiitake fruiting at 83% RH is not flagged (its target is 80-90%), "
                  "while a Blue Oyster at the same reading would be (its target is 85-95%). "
                  "A colonizing batch is evaluated against colonization standards, not fruiting ones. "
-                 "The Fruiting Chamber Date field is the definitive signal: if set, the block "
-                 "is in the chamber and fruiting guardrails apply even if status is still Colonized. "
-                 "If blank, the block is treated as an intentional pre-chamber hold — "
-                 "either in cold shock or awaiting placement — and colonization guardrails apply. "
-                 "The agent will NOT prompt you to confirm placement or flag the missing date as a "
-                 "data gap; it understands this is normal grower workflow. "
-                 "This allows two Colonized batches to be evaluated correctly at the same time — "
-                 "one in the SGFC with fruiting guardrails, one in cold shock with colonization guardrails."],
+                 "Where the block is comes from its status (stage = location): a Colonizing "
+                 "block is in the incubation room and is read against its incubation chamber "
+                 "with colonization guardrails; a Colonized, Pinning, Fruiting or Resting block "
+                 "is in its fruiting chamber and fruiting guardrails apply, even if status is "
+                 "still Colonized. "
+                 "The agent will NOT flag a colonizing block for having no fruiting chamber or "
+                 "prompt you to confirm placement; that is normal grower workflow. "
+                 "A block with an open cold shock (no Date Out) is treated as temporarily out "
+                 "of the chamber. "
+                 "Species are matched the same way as everywhere else in the app (case, "
+                 "apostrophes and spacing ignored, whole-word matches). Alert items that are not "
+                 "tied to one batch show without a batch link."],
                 ["On Track",
                  "Batches with no issues. Shown as green pills linking directly to each batch detail page."],
                 ["Pattern Observations",
@@ -2486,7 +2716,7 @@ def build():
     # 13. CULTURE TRACKING
     # ══════════════════════════════════════════════════════════════════════
     story += [
-        h1("16. Culture Tracking"),
+        h1("17. Culture Tracking"),
         rule(),
         p("The Culture section tracks the full upstream chain from tissue collection through "
           "liquid culture and into grain jars. "
@@ -2517,7 +2747,7 @@ def build():
           "or <b>Fruiting Block → LC Jar → Grain Jars</b> (direct tissue clone, "
           "skipping the agar plate step) — both form a closed loop from your best-performing blocks."),
         sp(8),
-        h2("16.1  LC Syringe Lots"),
+        h2("17.1  LC Syringe Lots"),
         p("Navigate to <b>Supply &rarr; Culture</b> in the top navigation bar to view and manage your "
           "LC syringe lot records. Each record represents one order from a vendor — a "
           "distinct lot of liquid culture for a specific species."),
@@ -2565,7 +2795,7 @@ def build():
             label="Diagnostic:"
         ),
         sp(14),
-        h2("16.2  Agar Plate Records"),
+        h2("17.2  Agar Plate Records"),
         p("Navigate to <b>Supply → Agar</b> to view and log agar plate records. "
           "An agar plate is a tissue culture taken from a fruiting block — "
           "the first step in producing your own liquid culture. "
@@ -2613,7 +2843,7 @@ def build():
             label="Analytics:"
         ),
         sp(14),
-        h2("16.3  LC Jars"),
+        h2("17.3  LC Jars"),
         p("Navigate to <b>Supply → LC Jars</b> to view and log liquid culture jar records. "
           "An LC jar is one jar (or flask) of liquid culture medium that has been inoculated "
           "and colonized. It is the intermediate step between the culture source and "
@@ -2693,7 +2923,7 @@ def build():
     # 14. SUBSTRATE BATCHES
     # ══════════════════════════════════════════════════════════════════════
     story += [
-        h1("17. Substrate Batches"),
+        h1("18. Substrate Batches"),
         rule(),
         p("A substrate batch is one preparation run — a specific mix of ingredients "
           "sterilized together at the same time. Multiple fruiting blocks inoculated "
@@ -2709,7 +2939,7 @@ def build():
             label="Why it matters:"
         ),
         sp(10),
-        h2("14.1  Logging a Substrate Run"),
+        h2("18.1  Logging a Substrate Run"),
         p("Click <b>+ New Substrate Batch</b> on the Substrate page. "
           "Fill in the preparation details for the entire run — not for individual blocks. "
           "All blocks inoculated from this run will link back to this record."),
@@ -2745,7 +2975,7 @@ def build():
             col_widths=[4.5*cm, 11.7*cm],
         ),
         sp(10),
-        h2("14.2  Linking Blocks to a Substrate Batch"),
+        h2("18.2  Linking Blocks to a Substrate Batch"),
         p("When adding or editing a batch, the <b>Substrate Composition</b> section "
           "shows a <b>Link to Substrate Batch</b> dropdown at the top. "
           "Select the run this block came from to:"),
@@ -2776,7 +3006,7 @@ def build():
     # 15. GRAIN JARS
     # ══════════════════════════════════════════════════════════════════════
     story += [
-        h1("18. Grain Jars"),
+        h1("19. Grain Jars"),
         rule(),
         p("Grain jars are the intermediate step between an LC lot and a substrate batch. "
           "Each jar is inoculated from a liquid culture source, colonizes the grain, "
@@ -2791,7 +3021,7 @@ def build():
         ),
         sp(8),
 
-        h2("15.1  Logging a Grain Jar"),
+        h2("19.1  Logging a Grain Jar"),
         p("Navigate to <b>Supply &rarr; Grain</b> in the nav bar and click <b>+ Add Jar</b>. "
           "Each jar record captures:"),
         sp(4),
@@ -2822,7 +3052,7 @@ def build():
         ),
         sp(8),
 
-        h2("15.2  Colonization Outcome Codes"),
+        h2("19.2  Colonization Outcome Codes"),
         data_table(
             ["Outcome", "Meaning"],
             [
@@ -2856,7 +3086,7 @@ def build():
     # 16. PROCESS CHECKLISTS
     # ══════════════════════════════════════════════════════════════════════
     story += [
-        h1("19. Process Checklists"),
+        h1("20. Process Checklists"),
         rule(),
         p("Process checklists are step-by-step SOPs you can run through inside the tracker "
           "and have an auditable, timestamped completion record stored in the database. "
@@ -2872,7 +3102,7 @@ def build():
         ),
         sp(8),
 
-        h2("16.1  Starting a Checklist"),
+        h2("20.1  Starting a Checklist"),
         p("There are two ways to start a checklist:"),
         sp(4),
         *bullet([
@@ -2888,7 +3118,7 @@ def build():
           "are listed in order."),
         sp(8),
 
-        h2("16.2  Working Through Steps"),
+        h2("20.2  Working Through Steps"),
         p("The checklist page shows each step with its title and detail description. "
           "Steps are completed individually — click <b>Mark done</b> next to any step "
           "in any order. A green circle replaces the empty ring and the step text is "
@@ -2931,7 +3161,7 @@ def build():
         ),
         sp(8),
 
-        h2("16.3  Completing and Archiving a Run"),
+        h2("20.3  Completing and Archiving a Run"),
         p("When all 11 steps are marked done, a green <b>All steps complete</b> banner "
           "appears. Add any final notes in the text area — sterilization anomalies, bags "
           "flagged, actual cook time — then click <b>Complete &amp; Archive</b>. "
@@ -2956,7 +3186,7 @@ def build():
     # 17. INTERACTIVE Q&A
     # ══════════════════════════════════════════════════════════════════════
     story += [
-        h1("20. Interactive Q&A"),
+        h1("21. Interactive Q&A"),
         rule(),
         p("The <b>Ask Claude</b> chat widget lets you query your cultivation data in plain "
           "English directly from any batch detail page. Instead of writing SQL or digging "
@@ -2965,7 +3195,7 @@ def build():
           "and get a concise, data-backed answer in seconds."),
         sp(8),
 
-        h2("17.1  Opening the Chat Widget"),
+        h2("21.1  Opening the Chat Widget"),
         p("The widget is available on every <b>batch detail</b> page. Look for the green "
           "star button (&#9733;) fixed in the bottom-right corner of the screen. "
           "Click it to slide open the chat panel. The panel closes when you click the "
@@ -2995,7 +3225,7 @@ def build():
         ),
         sp(8),
 
-        h2("17.2  How It Works"),
+        h2("21.2  How It Works"),
         p("Each question is sent to a small Claude AI model via the "
           "<b>POST /ask</b> endpoint. The model is given two tools:"),
         sp(4),
@@ -3037,13 +3267,13 @@ def build():
     # 21. LABOR TRACKING
     # ══════════════════════════════════════════════════════════════════════
     story += [
-        h1("21. Labor Tracking"),
+        h1("22. Labor Tracking"),
         rule(),
         p("The <b>Labor</b> page (nav bar — <b>Business</b> dropdown) is where you log time "
           "spent on the operation. Labor data feeds the $/hr column in the BE% ranking table "
           "and the Net $/hr panel in the P&L summary on the Report page."),
         sp(10),
-        h2("21.1  Logging Hours"),
+        h2("22.1  Logging Hours"),
         p("Click <b>Business → Labor</b> in the navigation bar. "
           "Fill in the inline form at the top of the page and click <b>+ Log</b>. "
           "To edit an existing entry, click <b>Edit</b> on the row — the form pre-fills "
@@ -3056,7 +3286,7 @@ def build():
                 ["Hours",    "Yes",
                  "Decimal hours in 0.25 increments — e.g. 0.5 for 30 minutes, 1.75 for 1h45m."],
                 ["Activity", "Yes",
-                 "Select from the activity type dropdown. See Section 21.2 for the full list."],
+                 "Select from the activity type dropdown. See Section 22.2 for the full list."],
                 ["Batch",    "No",
                  "Link to a specific batch, or select <b>All active batches (split evenly)</b> "
                  "to divide the hours equally across every batch currently in colonizing, "
@@ -3071,7 +3301,7 @@ def build():
             col_widths=[2.5*cm, 2*cm, 11.7*cm],
         ),
         sp(10),
-        h2("21.2  Activity Types"),
+        h2("22.2  Activity Types"),
         data_table(
             ["Activity",     "When to use it"],
             [
@@ -3087,7 +3317,7 @@ def build():
         p("A by-activity hours breakdown appears at the bottom of the log table, "
           "so you can see at a glance how your time is distributed across the operation."),
         sp(10),
-        h2("21.3  Species Prices (Fair Market Value)"),
+        h2("22.3  Species Prices (Fair Market Value)"),
         p("The <b>Species Prices</b> page is accessed via the <b>FMV Prices</b> button "
           "in the top-right corner of the Species list page (<b>Species</b> tab in the nav bar). "
           "It holds your estimated fair market value per pound for each species. "
@@ -3116,13 +3346,13 @@ def build():
     # 22. EXPENSE TRACKING
     # ══════════════════════════════════════════════════════════════════════
     story += [
-        h1("22. Expense Tracking"),
+        h1("23. Expense Tracking"),
         rule(),
         p("The <b>Expenses</b> page (nav bar — <b>Business</b> dropdown) logs money spent "
           "on the operation. Expenses feed the P&L summary card on the Report page, "
           "giving you a net profit figure and a true net $/hr after costs."),
         sp(10),
-        h2("22.1  Logging an Expense"),
+        h2("23.1  Logging an Expense"),
         p("Click <b>Business → Expenses</b>. Fill in the inline form and click <b>+ Log</b>. "
           "Edit and delete controls work identically to the Labor log."),
         sp(6),
@@ -3131,7 +3361,7 @@ def build():
             [
                 ["Date",     "Yes", "Defaults to today."],
                 ["Amount",   "Yes", "Dollar amount with cents — e.g. 24.99."],
-                ["Category", "Yes", "See Section 22.2 for the full category list."],
+                ["Category", "Yes", "See Section 23.2 for the full category list."],
                 ["Batch",    "No",
                  "Link to one or more batches. Hold <b>Ctrl / Cmd</b> and click to select "
                  "multiple batches — the amount is divided evenly and one row is inserted "
@@ -3140,14 +3370,14 @@ def build():
                 ["Vendor",   "No",
                  "Select from the Vendor directory dropdown. If the vendor is not yet "
                  "in the list, add them first via <b>Business &rarr; Vendors</b> "
-                 "(see Section 23)."],
+                 "(see Section 24)."],
                 ["Notes",    "No",
                  "What was purchased — e.g. '5 lbs rye grain', '10-pk filter patch bags'."],
             ],
             col_widths=[2.5*cm, 2*cm, 11.7*cm],
         ),
         sp(10),
-        h2("22.2  Expense Categories"),
+        h2("23.2  Expense Categories"),
         data_table(
             ["Category",     "Color", "What belongs here"],
             [
@@ -3172,7 +3402,7 @@ def build():
             col_widths=[2.8*cm, 2*cm, 11.4*cm],
         ),
         sp(10),
-        h2("22.3  Batch vs. Operation Overhead"),
+        h2("23.3  Batch vs. Operation Overhead"),
         p("Expenses linked to a batch appear in the batch row in the table with a link to "
           "the Batch Detail page. Unlinked expenses show <b>overhead</b> in the Batch column. "
           "Both types are included in the P&L summary totals on the Report page."),
@@ -3198,7 +3428,7 @@ def build():
     # 23. VENDOR DIRECTORY
     # ══════════════════════════════════════════════════════════════════════
     story += [
-        h1("23. Vendor Directory"),
+        h1("24. Vendor Directory"),
         rule(),
         p("The <b>Vendors</b> page (nav bar — <b>Business</b> dropdown) is a supplier "
           "directory that backs the vendor fields on expenses, batches, and LC lots. "
@@ -3206,7 +3436,7 @@ def build():
           "here and select them by name everywhere else — ensuring consistent naming and "
           "giving you a single place to keep contact details."),
         sp(10),
-        h2("23.1  Adding a Vendor"),
+        h2("24.1  Adding a Vendor"),
         p("Click <b>+ Add Vendor</b> at the top-right of the Vendors page. "
           "Fill in the form and click <b>Add Vendor</b>. "
           "All fields except Name are optional — add as much or as little as you know."),
@@ -3215,7 +3445,7 @@ def build():
             ["Field",      "Notes"],
             [
                 ["Name",       "Required. The name that appears in all vendor dropdowns across the app."],
-                ["Categories", "Multi-select tags — see Section 23.2. Check all types that apply."],
+                ["Categories", "Multi-select tags — see Section 24.2. Check all types that apply."],
                 ["Website",    "Displayed as a clickable link in the vendor list."],
                 ["Phone",      "Supplier contact number."],
                 ["Email",      "Order or support email."],
@@ -3225,7 +3455,7 @@ def build():
             col_widths=[2.5*cm, 13.7*cm],
         ),
         sp(10),
-        h2("23.2  Category Tags"),
+        h2("24.2  Category Tags"),
         p("Each vendor can be tagged with one or more supply categories. "
           "Tags appear as color-coded pills in the vendor list and help you "
           "identify at a glance what a vendor supplies:"),
@@ -3248,7 +3478,7 @@ def build():
           "be tagged <b>Spawn + Blocks + Substrate</b>. "
           "Tags are informational only and do not restrict where a vendor can be selected."),
         sp(10),
-        h2("23.3  Vendor Linkages"),
+        h2("24.3  Vendor Linkages"),
         p("Once a vendor is in the directory, select them from a dropdown on:"),
         sp(6),
         data_table(
@@ -3288,14 +3518,14 @@ def build():
     # 24. SPECIES DATABASE
     # ══════════════════════════════════════════════════════════════════════
     story += [
-        h1("24. Species Database"),
+        h1("25. Species Database"),
         rule(),
         p("The <b>Species</b> page (nav bar — leaf icon, between Batches and Chambers) is a "
           "reference library of mushroom species and strains. It is pre-seeded with 205 entries "
           "from The Mycelium Emporium catalog and is designed to grow over time as you add "
           "growing conditions, personal notes, and observations from your own cultivation."),
         sp(10),
-        h2("24.1  Species List"),
+        h2("25.1  Species List"),
         p("Click <b>Species</b> in the navigation bar to open the list. "
           "The list is searchable and filterable:"),
         sp(6),
@@ -3312,7 +3542,7 @@ def build():
           "CO2 range (ppm), and a truncated notes preview. "
           "Click <b>View</b> on any row to open the detail page."),
         sp(10),
-        h2("24.2  Species Detail Page"),
+        h2("25.2  Species Detail Page"),
         p("The detail page for each species has three sections:"),
         sp(6),
         data_table(
@@ -3343,7 +3573,7 @@ def build():
             label="Tip:", color=BLUE_BG, border=BLUE_BORDER
         ),
         sp(10),
-        h2("24.3  Description Field"),
+        h2("25.3  Description Field"),
         p("Each species entry has a <b>Description</b> field that is distinct from your personal "
           "Notes. The distinction is intentional:"),
         sp(6),
@@ -3369,7 +3599,7 @@ def build():
           "When it is absent, the card is hidden — the page stays clean for species "
           "you have not researched yet."),
         sp(10),
-        h2("24.4  Adding Custom Species"),
+        h2("25.4  Adding Custom Species"),
         p("Click <b>+ Add Species</b> at the top-right of the Species list. "
           "Fill in the identity fields (name is required; scientific name, strain, and difficulty "
           "are optional), any known growing conditions, an optional description, and personal notes. "
@@ -3413,11 +3643,13 @@ def build():
           "Pass <b>--sandbox</b> to run against the sandbox database."),
         sp(6),
         callout(
-            "The species database is a standalone reference — it is not yet linked to the "
-            "batch records. Future versions may allow selecting a species from this library "
-            "when creating a batch, automatically pre-filling target temperature and humidity "
-            "from the stored growing conditions.",
-            label="Roadmap note:", color=AMBER_BG, border=AMBER_BORDER
+            "The species database now feeds new blocks. Quick entry's species picker lists "
+            "every species here under <b>All species</b> (Section 7.3), and when a species is "
+            "not in the built-in list, its fruiting targets and colonizing temperature come "
+            "from the growing conditions stored here (see How Targets Are Chosen in Section 6.1). "
+            "A row counts for fruiting targets only if it has all four fruiting values "
+            "(temperature and humidity, low and high).",
+            label="Linked to new blocks:", color=BLUE_BG, border=BLUE_BORDER
         ),
     ]
 
@@ -3428,7 +3660,7 @@ def build():
     # 25. SLANT / AGAR CULTURE LIBRARY
     # ══════════════════════════════════════════════════════════════════════
     story += [
-        h1("25. Slant / Agar Culture Library"),
+        h1("26. Slant / Agar Culture Library"),
         rule(),
         p("The <b>Slants</b> page (Supply menu → Slants) is a dedicated library for tracking "
           "agar slants and other long-term culture storage vessels. "
@@ -3436,7 +3668,7 @@ def build():
           "and the full genetic lineage from the original culture source all the way through "
           "successive transfers — so you always know where a culture came from and what was made from it."),
         sp(10),
-        h2("25.1  What a Slant Record Tracks"),
+        h2("26.1  What a Slant Record Tracks"),
         sp(6),
         data_table(
             ["Field", "Purpose"],
@@ -3462,7 +3694,7 @@ def build():
             col_widths=[3.5*cm, 12.7*cm],
         ),
         sp(10),
-        h2("25.2  Slant List"),
+        h2("26.2  Slant List"),
         p("The list shows all slant batches with a filterable search bar and a status dropdown. "
           "Key columns at a glance:"),
         sp(6),
@@ -3473,7 +3705,7 @@ def build():
             "<b>Status</b> — filter to Active only to see what's still usable",
         ]),
         sp(10),
-        h2("25.3  Adding a Slant"),
+        h2("26.3  Adding a Slant"),
         p("Click <b>+ Add Slant</b>. The form has three sections:"),
         sp(6),
         data_table(
@@ -3500,7 +3732,7 @@ def build():
             label="Tip:", color=BLUE_BG, border=BLUE_BORDER
         ),
         sp(10),
-        h2("25.4  Detail Page & Lineage"),
+        h2("26.4  Detail Page & Lineage"),
         p("The detail page for each slant has four areas:"),
         sp(6),
         *bullet([
@@ -3523,7 +3755,7 @@ def build():
             label="Note:", color=AMBER_BG, border=AMBER_BORDER
         ),
         sp(10),
-        h2("25.5  Logging Tube Use"),
+        h2("26.5  Logging Tube Use"),
         p("When a slant is Active and has tubes remaining, the detail page shows a "
           "<b>Log Tube Use</b> form. Fill in:"),
         sp(6),
@@ -3552,7 +3784,7 @@ def build():
 
     # ══════════════════════════════════════════════════════════════════════
     story += [
-        h1("26. Command-Line Interface (CLI)"),
+        h1("27. Command-Line Interface (CLI)"),
         rule(),
         p("The CLI (<b>mushroom_tracker.py</b>) provides the same core functions as the web app "
           "from a terminal. It is useful for quick data entry when you do not want to open "
@@ -3626,6 +3858,35 @@ def build():
             "  Quality rating 1-5 (Enter to skip): 4",
             "  Notes: dense clusters, good caps",
         ]),
+        sp(10),
+        h3("Maintenance Tool: Reviewed Change Sets"),
+        p("<b>tools/apply_changeset.py</b> applies a reviewed YAML change set to the database, "
+          "for corrections that the web pages cannot make. It only does structured row "
+          "operations (<b>insert</b>, <b>update</b>, <b>delete</b>, <b>upsert</b>; no raw SQL), "
+          "checks that every table and column exists, refuses to run if the database, the code "
+          "and the change set disagree on the schema version (currently 5), backs the "
+          "database up with SQLite's backup API before writing, applies all operations in one "
+          "transaction, and rolls everything back if any operation touches a different number "
+          "of rows than its <b>expect_rows</b>. Each run adds a line to <b>changeset.log</b> "
+          "in the backup folder. Every change set needs an <b>id</b>, <b>approval</b>, "
+          "<b>author</b>, <b>created</b> date, <b>description</b> and a list of <b>ops</b>; "
+          "see <b>tools/changeset.example.yaml</b> for the format. Requires the "
+          "<b>pyyaml</b> package."),
+        sp(4),
+        code_block([
+            "# Check first: validates and counts rows, writes nothing",
+            "python tools/apply_changeset.py my-change.yaml --dry-run",
+            "",
+            "# Real run (the backup folder defaults to backups/ under MUSHROOM_OPS_DIR)",
+            "python tools/apply_changeset.py my-change.yaml",
+            "",
+            "# Against the sandbox, with an explicit backup folder",
+            "python tools/apply_changeset.py my-change.yaml --db mushroom_data_sandbox.db --backup-dir <folder>",
+        ]),
+        sp(4),
+        p("A real run refuses to start unless <b>--backup-dir</b> is given or "
+          "<b>MUSHROOM_OPS_DIR</b> is set. Stop the app first if the change set touches "
+          "rows the app may be writing."),
     ]
 
     story.append(PageBreak())
@@ -3634,7 +3895,7 @@ def build():
     # 19. GROWING REFERENCE
     # ══════════════════════════════════════════════════════════════════════
     story += [
-        h1("27. Growing Reference"),
+        h1("28. Growing Reference"),
         rule(),
         h2("Optimal Fruiting Conditions by Species"),
         sp(4),
@@ -3753,7 +4014,7 @@ def build():
     # 20. TIPS & TROUBLESHOOTING
     # ══════════════════════════════════════════════════════════════════════
     story += [
-        h1("28. Tips & Troubleshooting"),
+        h1("29. Tips & Troubleshooting"),
         rule(),
         h2("Improving Your BE%"),
         *bullet([
@@ -3796,26 +4057,70 @@ def build():
         sp(10),
         h2("Data & Backup"),
         *bullet([
-            "All production data lives in <b>mushroom_data.db</b> in your Python Scripts folder. "
+            "All production data lives in <b>mushroom_data.db</b> in the app folder. "
             "The sandbox lives in <b>mushroom_data_sandbox.db</b> — both are independent SQLite files.",
-            "Back up <b>mushroom_data.db</b> periodically — copy it to a USB drive or cloud folder.",
-            "To start fresh: delete mushroom_data.db and run setup again. "
-            "The sandbox can be wiped the same way without touching production.",
+            "Back up with SQLite's backup API, not a plain file copy: a copy taken while the app "
+            "is running can be inconsistent. See the example below the list.",
+            "Never keep the <b>live</b> database in a cloud-synced folder (OneDrive, Dropbox and "
+            "similar): syncing an open SQLite file can corrupt it. Closed backup copies are fine there.",
+            "To start fresh: stop the app, move mushroom_data.db aside, and start the app again. "
+            "It builds an empty database at the current schema (version 5) and opens the "
+            "chamber setup page. The sandbox can be reset the same way without touching production.",
             "Use sandbox mode for any large-scale testing before applying changes to production data.",
+            "For a correction the web pages cannot make, use a reviewed change set with "
+            "<b>tools/apply_changeset.py</b> (see Section 27); it backs the database up first.",
             "The CLI and web app can both run simultaneously — they share the same file.",
             "To regenerate this guide after adding notes: run <b>python generate_guide.py</b>.",
         ]),
+        sp(4),
+        p("Backup example, run from the app folder (backup-2026-01-31.db is the new copy; "
+          "store it wherever you keep backups):"),
+        code_block([
+            "python -c \"import sqlite3; s=sqlite3.connect('mushroom_data.db'); "
+            "d=sqlite3.connect('backup-2026-01-31.db'); s.backup(d); d.close(); s.close()\"",
+        ]),
+        sp(10),
+        h2("Environment Variables"),
+        data_table(
+            ["Variable", "Used for"],
+            [
+                ["ANTHROPIC_API_KEY", "AI briefing, Q&amp;A assistant, chamber fit analysis"],
+                ["GEMINI_API_KEY", "Gemini as the alternative briefing model"],
+                ["GOVEE_API_KEY", "Govee sensor auto-sync and light control"],
+                ["GMAIL_APP_PASSWORD", "Email alerts"],
+                ["MUSHROOM_OPS_DIR",
+                 "A private folder outside the repo: Quick entry photos (inbox/photos) and the "
+                 "default backup folder for apply_changeset.py (backups/). Without it, photos "
+                 "are off."],
+            ],
+            col_widths=[4.4*cm, 11.8*cm],
+        ),
+        sp(4),
+        p("Set them as Windows user environment variables and restart the app."),
         sp(10),
         callout(
-            "The tracker is a local application -- it stores nothing online and requires no account. "
-            "Your data is entirely yours and stays on your machine.",
+            "The tracker is a local application -- it stores your records on your machine and "
+            "requires no account. The optional AI features (Claude or Gemini) and the Govee "
+            "integration send the data they need to those services when you use them.",
             label="Privacy:"
         ),
     ]
 
     doc.build(story, canvasmaker=NumberedCanvas)
+    return doc.headings
+
+
+def main():
+    """Build until the table of contents matches the headings (2-3 passes)."""
+    toc = None
+    for _ in range(4):
+        headings = build(toc, target=io.BytesIO())
+        if headings == toc:
+            break
+        toc = headings
+    build(toc)
     print(f"  PDF written to: {OUTPUT}")
 
 
 if __name__ == "__main__":
-    build()
+    main()

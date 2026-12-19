@@ -348,8 +348,8 @@ def build():
         sp(6),
         callout(
             "Open <b>http://localhost:5000</b> in your browser before you begin. "
-            "If the server is not running, open a terminal in your Python Scripts "
-            "folder and run: <b>python mushroom_app.py</b>",
+            "If the server is not running, double-click <b>launch.bat</b>, or open a terminal "
+            "in the app folder and run: <b>python mushroom_app.py</b>",
             label="Before you start:"
         ),
         sp(10),
@@ -360,10 +360,10 @@ def build():
     ]
 
     steps_overview = [
-        ("Step 1", "Set up your chamber",           "Name it, set temperature and humidity targets"),
-        ("Step 2", "Add your first batch",           "Record substrate recipe, spawn details, dry weight"),
+        ("Step 1", "Set up your chambers",          "A fruiting chamber, plus an incubation chamber"),
+        ("Step 2", "Add your first block",           "Quick entry from your phone, or the full batch form"),
         ("Step 3", "Log an environment reading",     "Your first temperature and humidity entry"),
-        ("Step 4", "Update batch status",            "Move the batch through its lifecycle stages"),
+        ("Step 4", "Move to fruiting",               "Move the block from incubation, then update its status"),
         ("Step 5", "Log a flush",                    "Record your first harvest weight and quality"),
         ("Step 6", "Log a sale (optional)",          "Track where the mushrooms went and revenue earned"),
         ("Step 7", "View the report",                "See your BE% ranking and performance summary"),
@@ -405,8 +405,8 @@ def build():
     # STEP 1 — CHAMBER SETUP
     # ══════════════════════════════════════════════════════════════════════════
     s += [
-        step_header(1, "Set Up Your Chamber",
-                    "Configure your fruiting environment — only done once"),
+        step_header(1, "Set Up Your Chambers",
+                    "Your fruiting chamber and your incubation room — only done once"),
         sp(10),
         p("When you first open the app with a fresh database, you will be redirected to "
           "the <b>Chamber Setup</b> page automatically. Fill in the fields below and click "
@@ -418,20 +418,34 @@ def build():
             ("Chamber Type",    "Select the physical setup type from the dropdown. "
                                 "Example: <b>Shotgun Fruiting Chamber (SGFC)</b>. "
                                 "Used later to compare performance between different chamber types."),
-            ("Default Temp",    "Default temperature that pre-fills into every new batch. "
-                                "Example: <b>72</b>. You will override this per species "
-                                "when you create each batch."),
-            ("Default Humidity", "Default RH that pre-fills into every new batch. "
-                                "Example: <b>90</b>. Override per species as needed."),
+            ("Target Temp",     "Optional. Used for a new block only when its species has no "
+                                "targets of its own. Example: <b>72</b>. Blank = no target."),
+            ("Target Humidity", "Optional, same rule. Example: <b>90</b>."),
             ("Notes",           "Optional. Anything about the physical setup -- "
                                 "container size, perlite depth, hole pattern."),
         ]),
         sp(10),
         p("After saving, you will land on the <b>Dashboard</b>. "
           "It will be empty for now -- that changes in the next steps."),
+        sp(10),
+        p("Add an incubation chamber", H3),
+        p("New blocks start in the incubation room and move to the fruiting chamber once "
+          "they are colonized: in the tracker, a block's stage is where it is. "
+          "Open <b>Chambers</b> in the navigation bar, click <b>+ Add Chamber</b>, and add:"),
+        sp(6),
+        field_table([
+            ("Chamber Name",    "Example: <b>INC-1</b>"),
+            ("Location",        "Example: <b>incubation room</b>"),
+            ("Chamber Type",    "<b>Incubation Chamber</b>. Any type starting with Incubation "
+                                "marks it as the place colonizing blocks live."),
+            ("Target Temp",     "Optional. Example: <b>75</b>."),
+            ("Target Humidity", "Leave blank: an incubation room has no humidity target."),
+        ]),
         sp(8),
         callout(
-            "You can edit chamber settings later via the gear icon in the top navigation bar.",
+            "Edit or retire chambers later from the <b>Chambers</b> page. A retired chamber "
+            "(Retired date set) disappears from the dashboard tabs and new-block forms but "
+            "stays in history.",
             label="Note:"
         ),
     ]
@@ -442,10 +456,42 @@ def build():
     # STEP 2 — ADD A BATCH
     # ══════════════════════════════════════════════════════════════════════════
     s += [
-        step_header(2, "Add Your First Batch",
+        step_header(2, "Add Your First Block",
                     "One batch = one fruiting block or bag"),
         sp(10),
-        p("From the Dashboard, click <b>+ New Batch</b>. The form has four sections. "
+        p("Log the block the moment it is made, from your phone, with <b>Quick entry</b>. "
+          "Click the green <b>Quick</b> button at the right of the navigation bar (on a phone "
+          "on the same Wi-Fi, open <b>http://&lt;computer's IP address&gt;:5000/quick</b>) "
+          "and open the <b>New block</b> card."),
+        sp(8),
+        field_table([
+            ("Species",            "Your ten block codes are listed first, each with the next "
+                                   "label (e.g. <b>KO · King Oyster (next KO-006)</b>); every other "
+                                   "species follows under All species. Type in the filter box to "
+                                   "narrow the list."),
+            ("Source",             "<b>Own</b> if you made it, <b>Bought</b> for a purchased block."),
+            ("Wet weight (g each)", "Weigh the block. Example: <b>2300</b>"),
+            ("How many",           "Log several identical blocks at once; they get consecutive labels."),
+            ("Date",               "Defaults to today."),
+        ]),
+        sp(8),
+        p("Tap <b>Save block</b>. A green message confirms it, e.g. "
+          "<i>Added KO-006 to INC-1. Targets 60 F / 90 % RH (species), colonizing 70 F. Saved (log #1).</i> "
+          "The block is now <b>Colonizing</b> in the incubation chamber, with no fruiting "
+          "chamber yet, and its fruiting targets and colonizing temperature come from the "
+          "species. Tapping Save twice only saves once (<i>Already saved</i>)."),
+        sp(8),
+        callout(
+            "A block logged from Quick entry has no substrate or spawn details yet. "
+            "When you have a minute at the computer, open the block (<b>Batches</b>, then "
+            "<b>KO-006</b>) and click <b>Edit Batch</b> to add them; the form is described "
+            "below. You can also create a batch with everything at once from "
+            "<b>+ New Batch</b>, but that form assigns a fruiting chamber straight away and "
+            "skips the incubation stage.",
+            label="Add the recipe later:", color=BLUE_BG, border=BLUE_BORDER
+        ),
+        sp(10),
+        p("The batch form has four sections. "
           "Fill in what you know now -- you can always add more detail later."),
         sp(10),
 
@@ -463,7 +509,7 @@ def build():
         ),
         sp(8),
         field_table([
-            ("Species",               "Select from the dropdown. Starts with 19 built-in species "
+            ("Species",               "Select from the dropdown. Starts with 22 built-in species "
                                        "and grows automatically as you add custom ones. "
                                        "Selecting a species auto-fills the batch label. "
                                        "Not listed? Choose <b>Other / Custom</b> and type the name -- "
@@ -478,22 +524,16 @@ def build():
                                        "from a supplier and do not know the inoculation date — "
                                        "the field is optional. Set Status to match the block's "
                                        "actual stage (Colonized or Fruiting) instead of Colonizing."),
-            ("Fruiting Chamber Date", "The date you placed the block into your fruiting chamber (SGFC). "
-                                       "This is also the signal the AI briefing agent uses to determine "
-                                       "whether a block is in the chamber: if this date is set, fruiting "
-                                       "environment guardrails apply even if the status is still Colonized. "
-                                       "If blank, the block is treated as pre-chamber. "
-                                       "For cold-shocking sourced blocks, leave this blank during cold shock "
-                                       "and set it the day the block enters the SGFC."),
+            ("Fruiting Chamber Date", "The date the block went into your fruiting chamber. "
+                                       "Leave it blank while the block is in incubation: "
+                                       "<b>Move to fruiting</b> (Step 4) fills it in."),
             ("Sourced / Pre-made Block", "Check this if the block came from a supplier (e.g. North Spore) "
                                           "rather than one you made yourself. "
-                                          "Checking this automatically sets the Status to <b>Fruiting</b>. "
-                                          "If you are cold-shocking the block first, change Status to "
-                                          "<b>Colonized</b> and leave Fruiting Chamber Date blank — "
-                                          "set the Fruiting Chamber Date when the block enters the SGFC. "
-                                          "The agent uses the Fruiting Chamber Date (not status alone) "
-                                          "to decide which guardrails to apply, so two Colonized batches "
-                                          "can be correctly evaluated — one in the chamber, one in cold shock. "
+                                          "Checking this automatically sets the Status to <b>Colonized</b>. "
+                                          "If you are cold-shocking the block first, log it in the "
+                                          "<b>Cold Shocks</b> panel on the Batch Detail page and leave "
+                                          "Date Out blank until it is done; the AI briefing agent treats "
+                                          "an open cold shock as the block being briefly out of the chamber. "
                                           "The AI briefing agent will not flag missing substrate, "
                                           "sterilization, or spawn fields. "
                                           "You can still enter estimated dry weight — "
@@ -502,11 +542,13 @@ def build():
                                        "Select the chamber where colonization is happening "
                                        "if it differs from your fruiting chamber."),
             ("Target Temp (F)",       "Ideal fruiting temp for this species. "
-                                       "Pre-filled from chamber defaults. "
+                                       "Pre-filled from the species when you pick one. "
+                                       "Left blank, it is set on save from the species, else the "
+                                       "fruiting chamber, else left empty. "
                                        "Example: <b>68</b> for Blue Oyster, <b>80</b> for Pink Oyster."),
-            ("Target Humidity",       "Ideal RH %. Pre-filled from chamber defaults. "
+            ("Target Humidity",       "Ideal RH %. Same rule as Target Temp. "
                                        "Example: <b>90</b>."),
-            ("Status",                "Leave as <b>Colonizing</b> if mycelium is still spreading."),
+            ("Status",                "Leave as <b>Colonizing</b> while the block is in incubation."),
         ]),
         sp(10),
 
@@ -559,7 +601,9 @@ def build():
                               "Example: <b>Lot-2026-03</b>"),
         ]),
         sp(10),
-        p("Click <b>Save Batch</b>. You will be taken to the <b>Batch Detail</b> page."),
+        p("Click <b>Save Batch</b>. You will be taken to the <b>Batch Detail</b> page. "
+          "The arrows at the screen edges (or the left and right arrow keys) step to the "
+          "previous and next batch."),
     ]
 
     s.append(PageBreak())
@@ -620,10 +664,26 @@ def build():
     # STEP 4 — UPDATE BATCH STATUS
     # ══════════════════════════════════════════════════════════════════════════
     s += [
-        step_header(4, "Update Batch Status",
-                    "Move your batch through its lifecycle as it progresses"),
+        step_header(4, "Move to Fruiting, Then Update Status",
+                    "Move the block out of incubation, then follow it through its lifecycle"),
         sp(10),
-        p("Open the Batch Detail page (click the batch card on the Dashboard, "
+        p("When the block is fully colonized and you carry it to the fruiting chamber, "
+          "open <b>Quick</b> and the <b>Move to fruiting</b> card:"),
+        sp(6),
+        field_table([
+            ("Colonizing block", "Pick it from the list, e.g. <b>KO-006 · King Oyster · day 21 · INC-1</b>."),
+            ("Fruiting chamber", "The tent it is going into, e.g. <b>Martha tent</b>. "
+                                 "Incubation and retired chambers are not offered."),
+            ("Move date",        "Defaults to today."),
+        ]),
+        sp(8),
+        p("Tap <b>Move block</b>. In one step the block gets its fruiting chamber, status "
+          "<b>Colonized</b>, the colonized date and Fruiting Chamber Date (the move date), and "
+          "fruiting targets (species first, else the tent's targets, else 72 F / 90 % marked "
+          "as defaults). The confirmation says how many days it spent colonizing. On the "
+          "Dashboard the block now shows under the fruiting chamber instead of INC-1."),
+        sp(10),
+        p("From here on, open the Batch Detail page (click the batch card on the Dashboard, "
           "or go to <b>Batches</b> in the navigation). "
           "The right side of the page has an <b>Update Status</b> section."),
         sp(8),
@@ -632,9 +692,10 @@ def build():
     ]
 
     lifecycle = [
-        ("Colonizing",   "Mycelium spreading through substrate -- default starting state."),
-        ("Colonized",    "Full white mycelium coverage. Ready to initiate fruiting conditions. "
-                          "Move to your fruiting chamber and increase humidity and FAE."),
+        ("Colonizing",   "Mycelium spreading through substrate, in the incubation room -- "
+                          "default starting state."),
+        ("Colonized",    "Full white mycelium coverage, in the fruiting chamber. Set by "
+                          "Move to fruiting. Increase humidity and FAE."),
         ("Pinning",      "Tiny pin heads are visible. Maintain 85-95% RH and good FAE."),
         ("Fruiting",     "Mushrooms actively growing. Harvest when caps are just before "
                           "fully opening (before the veil tears or edges curl up)."),
@@ -703,7 +764,9 @@ def build():
         sp(10),
         p("When you harvest, open the Batch Detail page and click <b>+ Log Flush</b>. "
           "Three live stats at the top show your current BE%, lifetime yield, "
-          "and the upcoming flush number."),
+          "and the upcoming flush number. "
+          "In the grow room, the <b>Harvest</b> card on the Quick page does the same with "
+          "just the block, the weight and the date; add a quality rating later here."),
         sp(8),
         field_table([
             ("Flush Number",    "Auto-filled with the next number. Leave it as-is for a new flush."),
@@ -740,8 +803,8 @@ def build():
         ]),
         sp(10),
         callout(
-            "After the rest period (3-7 days), update the batch status back to "
-            "<b>Fruiting</b> when new pins appear. Then log another flush when you harvest again. "
+            "After the rest period (3-7 days), click <b>Pins Forming — Start Flush N</b> on the "
+            "Batch Detail page when new pins appear. Then log another flush when you harvest again. "
             "Most batches give 2-4 flushes total.",
             label="Next steps:"
         ),
@@ -876,7 +939,9 @@ def build():
             "your production records. An amber banner appears at the top of every page "
             "while you are in sandbox mode so you always know which database is active. "
             "To fill the sandbox with six months of realistic test data, run: "
-            "<b>python seed_data.py --sandbox</b>",
+            "<b>python seed_data.py --sandbox</b>. "
+            "The script first <b>deletes all batches, flushes, readings and sales</b> in the "
+            "database it targets, so never leave off <b>--sandbox</b>.",
             label="Sandbox mode:", color=AMBER_BG, border=AMBER_BORDER
         ),
         sp(10),
@@ -893,9 +958,10 @@ def build():
         p("You are set up. From here, your daily routine is:", H2),
         sp(6),
         *action([
-            "Log a morning environment reading (<b>+ Log Reading</b>)",
-            "Update batch status when something changes (colonized, pinning, fruiting, resting)",
-            "Log a flush immediately after each harvest",
+            "Log a morning environment reading (<b>+ Log Reading</b>), or let Govee sensors do it",
+            "Log new blocks, moves to fruiting, harvests and finished blocks from <b>Quick</b>",
+            "Update batch status when something changes (pinning, fruiting, resting)",
+            "Look over the <b>Entry log</b> (link at the bottom of the Quick page) once a week",
             "Check the Report page weekly to see how your BE% is trending",
         ]),
         sp(10),
@@ -908,10 +974,9 @@ def build():
             "pattern observations. Environmental alerts use species-specific and lifecycle-phase-aware "
             "thresholds — a colonizing batch is not evaluated against fruiting humidity standards, "
             "and a Shiitake has different acceptable ranges than an oyster. "
-            "A Colonized batch with no Fruiting Chamber Date is treated as an intentional hold "
-            "(cold shock or pre-chamber staging) — the agent will not prompt you to set that date "
-            "or flag it as a gap. Set the Fruiting Chamber Date the day the block enters the SGFC "
-            "and the agent will switch to fruiting guardrails automatically. "
+            "Where a block is comes from its status: a Colonizing block is in the incubation room "
+            "and is judged by colonization standards; from Colonized on it is in its fruiting "
+            "chamber and fruiting guardrails apply. Move to fruiting switches it automatically. "
             "Briefings run automatically every morning at 06:00 "
             "while the app is running, or you can trigger one manually with "
             "<b>Run Briefing Now</b>. Requires an Anthropic API key set as the "
