@@ -46,6 +46,7 @@ from agent_config import (
     DEFAULT_TIMELINE, ENV_GUARDRAILS, FLUSH_DEGRADATION,
     MIN_HISTORY_BATCHES, SPECIES_TIMELINES,
 )
+from species_targets import match_name as _match_name, normalized_keys as _normalized_keys
 try:
     from roadmap_gates import evaluate_gates as _evaluate_gates
     _ROADMAP_AVAILABLE = True
@@ -246,7 +247,21 @@ def _in_fruiting_chamber(status) -> bool:
     return (status or '') in IN_FRUITING_CHAMBER_STATUSES
 
 
-def _batch_guardrails(status: str, species_key: str, in_chamber: bool = False):
+_SPECIES_TIMELINES_N = _normalized_keys(SPECIES_TIMELINES)
+
+
+def _species_timeline(species):
+    """(matched SPECIES_TIMELINES key, timeline) for a species name, or (None, None).
+
+    B-016: the same matcher as the app (species_targets.match_name: case, apostrophes,
+    spaces, then word-match), so "Velvet Pioppino" -> pioppino and
+    "Lion's Mane" -> lions mane. Callers pick their own fallback.
+    """
+    hit = _match_name(species, _SPECIES_TIMELINES_N)
+    return (hit[1], hit[2]) if hit else (None, None)
+
+
+def _batch_guardrails(status: str, species: str, in_chamber: bool = False):
     """
     Return (temp_range, hum_range, co2_range, min_hours) for one batch.
     Uses the batch's actual lifecycle status and overlays species-specific targets.
@@ -265,7 +280,7 @@ def _batch_guardrails(status: str, species_key: str, in_chamber: bool = False):
     co2_range  = base.get('co2_ppm')
     min_hours  = base.get('consecutive_hours_to_flag', 2)
 
-    sp = SPECIES_TIMELINES.get(species_key or '', {})
+    sp = _species_timeline(species)[1] or {}   # B-016: shared matcher; no match keeps ENV_GUARDRAILS
     if effective_status in ('pinning', 'fruiting'):
         if 'fruiting_temp_f'      in sp: temp_range = sp['fruiting_temp_f']
         if 'fruiting_humidity_rh' in sp: hum_range  = sp['fruiting_humidity_rh']
@@ -470,11 +485,11 @@ def _get_env_summary(conn, batch_info_map: dict):
 
         info        = batch_info_map.get(batch_id, {})
         status      = info.get('status', 'fruiting')
-        species_key = (info.get('species') or '').lower()
+        species     = info.get('species') or ''
         in_chamber  = info.get('in_chamber', False)
 
         temp_range, hum_range, co2_range, min_hours = _batch_guardrails(
-            status, species_key, in_chamber
+            status, species, in_chamber
         )
 
         param_ranges = {'temp_f': temp_range, 'humidity_rh': hum_range}
@@ -791,9 +806,13 @@ def get_snapshot(conn) -> dict:
     batch_notes     = _get_batch_notes(conn, batch_ids)
     cold_shocks     = _get_cold_shocks(conn, batch_ids)
 
+    matched_keys = set()
     for b in active_batches:
-        sp_key = b['species'].lower()
-        timeline = SPECIES_TIMELINES.get(sp_key, DEFAULT_TIMELINE)
+        sp_key, timeline = _species_timeline(b.get('species'))   # B-016: shared matcher
+        if sp_key is None:
+            timeline = DEFAULT_TIMELINE
+        else:
+            matched_keys.add(sp_key)
         b['latest_flush']    = latest_flushes.get(b['id'])
         b['all_flushes']     = all_flushes.get(b['id'], [])
         b['env_24h']         = env_summaries.get(b['id'])
@@ -822,8 +841,8 @@ def get_snapshot(conn) -> dict:
             'grain_jar_alerts': grain_jar_alerts,
         },
         'goals_and_thresholds': {
-            'species_timelines':    {k: v for k, v in SPECIES_TIMELINES.items()
-                                     if k in {b['species'].lower() for b in active_batches}},
+            'species_timelines':    {k: v for k, v in _SPECIES_TIMELINES_N.items()
+                                     if k in matched_keys},
             'default_timeline':     DEFAULT_TIMELINE,
             'env_guardrails':       ENV_GUARDRAILS,
             'flush_degradation':    FLUSH_DEGRADATION,
