@@ -748,4 +748,87 @@ function cancelEdit(id) {
 })();
 </script>
 {% endif %}
+
+{% if prev_batch or next_batch %}
+<style>
+.batch-nav-arrow {
+  position: fixed;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 56px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  color: var(--text-muted);
+  text-decoration: none;
+  font-size: 18px;
+  line-height: 1;
+  transition: background .15s, color .15s, border-color .15s, box-shadow .15s;
+  box-shadow: 0 2px 8px rgba(0,0,0,.25);
+}
+.batch-nav-arrow:hover {
+  background: var(--green);
+  border-color: var(--green);
+  color: #fff;
+  box-shadow: 0 2px 12px rgba(116,194,122,.35);
+}
+.batch-nav-arrow.prev { left: 8px; }
+.batch-nav-arrow.next { right: 8px; }
+.batch-nav-arrow .nav-label {
+  display: none;
+  position: absolute;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--text);
+  pointer-events: none;
+  box-shadow: 0 2px 8px rgba(0,0,0,.3);
+}
+.batch-nav-arrow.prev .nav-label { left: calc(100% + 8px); }
+.batch-nav-arrow.next .nav-label { right: calc(100% + 8px); }
+.batch-nav-arrow:hover .nav-label { display: block; }
+@media (max-width: 640px) {
+  .batch-nav-arrow { width: 28px; height: 44px; font-size: 14px; }
+  .batch-nav-arrow.prev { left: 4px; }
+  .batch-nav-arrow.next { right: 4px; }
+}
+</style>
+
+{% if prev_batch %}
+<a class="batch-nav-arrow prev" href="{{ url_for('batch_detail', batch_id=prev_batch.id) }}"
+   title="{{ prev_batch.label }}">
+  ‹
+  <span class="nav-label">{{ prev_batch.label }}</span>
+</a>
+{% endif %}
+{% if next_batch %}
+<a class="batch-nav-arrow next" href="{{ url_for('batch_detail', batch_id=next_batch.id) }}"
+   title="{{ next_batch.label }}">
+  ›
+  <span class="nav-label">{{ next_batch.label }}</span>
+</a>
+{% endif %}
+
+<script>
+document.addEventListener('keydown', function(e) {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable) return;
+  if (e.key === 'ArrowLeft') {
+    var a = document.querySelector('.batch-nav-arrow.prev');
+    if (a) a.click();
+  } else if (e.key === 'ArrowRight') {
+    var a = document.querySelector('.batch-nav-arrow.next');
+    if (a) a.click();
+  }
+});
+</script>
+{% endif %}
 {% endblock %}

@@ -656,13 +656,21 @@ def batch_detail(batch_id):
         'pinning_at':  batch['pinning_started_at'][:10]  if batch['pinning_started_at']  else None,
     }
 
+    prev_batch = conn.execute(
+        "SELECT id, label FROM batches WHERE id < ? ORDER BY id DESC LIMIT 1", (batch_id,)
+    ).fetchone()
+    next_batch = conn.execute(
+        "SELECT id, label FROM batches WHERE id > ? ORDER BY id ASC  LIMIT 1", (batch_id,)
+    ).fetchone()
+
     conn.close()
     return render_template('batch_detail.html',
         batch=batch, flushes=flushes, sales=sales, yield_chart=yield_chart,
         cycle_days=cycle_days, sp_defaults=sp_defaults, targets_customized=targets_customized,
         batch_chart_data=batch_chart_data, env_res=env_res, resolutions=_ENV_RESOLUTIONS,
         batch_notes=batch_notes, cold_shocks=cold_shocks,
-        contam_events=contam_events)
+        contam_events=contam_events,
+        prev_batch=prev_batch, next_batch=next_batch)
 
 
 @app.route('/batch/<int:batch_id>/update', methods=['POST'])
