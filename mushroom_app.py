@@ -9,6 +9,12 @@ from pathlib import Path
 from datetime import datetime, date, timedelta
 import sys
 
+# B-018: "python mushroom_app.py" loads this file as __main__. Register it under
+# its own name too, so a later "import mushroom_app" (scheduler jobs in
+# mushroom_agent) reuses this module instead of running it a second time.
+if __name__ == '__main__':
+    sys.modules.setdefault('mushroom_app', sys.modules[__name__])
+
 try:
     sys.path.insert(0, r"C:\Projects\AI API Usage Tracker")
     from api_usage_tracker import log_from_anthropic_response as _log_anthropic
@@ -3433,6 +3439,22 @@ def _govee_get_state(api_key: str, device_id: str, sku: str) -> dict:
     return result
 
 
+_GOVEE_RECENT_MINUTES = 8   # poll runs every 10 min; skip a device logged within 8
+
+
+def _govee_already_logged(conn, dev, now_str: str, recent_cutoff: str) -> bool:
+    """B-018 write guard: True if this device was already written by this poll or
+    another one in the recent window. Keyed on the device only
+    (govee_devices.last_synced, set in the same transaction as the insert): a
+    chamber/shelf check would drop a second sensor on the same chamber and shelf,
+    and all unmapped sensors (chamber/shelf NULL). The upper bound keeps a
+    last_synced later than now (DST fall-back, clock change) from blocking polls."""
+    row = conn.execute(
+        "SELECT 1 FROM govee_devices WHERE device_id=? AND last_synced >= ? AND last_synced <= ?",
+        (dev['device_id'], recent_cutoff, now_str)).fetchone()
+    return row is not None
+
+
 def govee_sync_all(app=None):
     """Fetch current readings for all enabled Govee devices and insert into env logs.
     Returns (inserted, skipped, errors) counts."""
@@ -3451,15 +3473,19 @@ def govee_sync_all(app=None):
             conn = get_db()
             devices = conn.execute("SELECT * FROM govee_devices WHERE enabled=1").fetchall()
             devices = list(devices)
-            now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+            # B-018: logged_at is local time, so the recent-row cutoff must be too
+            # (SQLite's datetime('now') is UTC and never matched here).
+            now = datetime.now()
+            now_str = now.strftime('%Y-%m-%d %H:%M:%S')
+            recent_cutoff = (now - timedelta(minutes=_GOVEE_RECENT_MINUTES)).strftime('%Y-%m-%d %H:%M:%S')
             recent_keys = set()
             for dev in devices:
                 row = conn.execute("""
                     SELECT id FROM environment_logs
                     WHERE chamber_id IS ? AND shelf IS ?
-                      AND logged_at >= datetime('now', '-8 minutes')
+                      AND logged_at >= ? AND logged_at <= ?
                     LIMIT 1
-                """, (dev['chamber_id'], dev['shelf'])).fetchone()
+                """, (dev['chamber_id'], dev['shelf'], recent_cutoff, now_str)).fetchone()
                 if row:
                     recent_keys.add(dev['device_id'])
             conn.close()
@@ -3489,8 +3515,17 @@ def govee_sync_all(app=None):
             try:
                 conn = get_db()
                 try:
+                    # B-018: take the write lock before checking, so a second caller
+                    # (manual sync, a stray second scheduler) waits and then sees
+                    # this poll's rows instead of inserting the same reading again.
+                    # _check_env_alerts commits, so re-take the lock per device.
                     for dev, readings in results:
+                        if not conn.in_transaction:
+                            conn.execute("BEGIN IMMEDIATE")
                         chamber_id = dev['chamber_id']
+                        if _govee_already_logged(conn, dev, now_str, recent_cutoff):
+                            skipped += 1
+                            continue
                         conn.execute("""
                             INSERT INTO environment_logs
                             (chamber_id, logged_at, phase, temp_f, humidity_rh, co2_ppm, shelf)

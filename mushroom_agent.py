@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import threading
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -1071,7 +1072,26 @@ def _find_scheduler():
         return None
 
 
+# B-018: one scheduler per process. Running "python mushroom_app.py" loads the app
+# as __main__; the Govee job's "from mushroom_app import ..." used to load it a
+# second time as mushroom_app, which re-ran init_scheduler and started a second
+# BackgroundScheduler with its own govee_poll job (two identical rows per poll).
+# This module is only ever imported once, so the guard lives here.
+_scheduler = None
+_scheduler_lock = threading.Lock()
+
+
 def init_scheduler(app):
+    global _scheduler
+    with _scheduler_lock:
+        if _scheduler is not None:
+            logger.info("Scheduler already running; not starting a second one")
+            return _scheduler
+        _scheduler = _start_scheduler(app)
+        return _scheduler
+
+
+def _start_scheduler(app):
     try:
         from apscheduler.schedulers.background import BackgroundScheduler
         import atexit
