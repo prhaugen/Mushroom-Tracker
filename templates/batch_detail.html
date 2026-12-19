@@ -241,6 +241,16 @@
           {% endif %}
         </div>
         {% endif %}
+        {# B-008: colonizing target and fallback marker #}
+        {% if batch.colonization_target_temp_f %}
+        <div>
+          <div class="detail-lbl">Colonizing Temp</div>
+          <div class="detail-val">{{ batch.colonization_target_temp_f }}&deg;F</div>
+        </div>
+        {% endif %}
+        {% if batch.targets_source == 'default' %}
+        <div style="font-size:11px;color:var(--text-muted)" title="No species or chamber targets were found when this block was logged">Targets: default</div>
+        {% endif %}
       </div>
     </div>
     {% endif %}

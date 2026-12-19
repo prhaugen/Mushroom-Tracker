@@ -441,6 +441,7 @@ def batch_add():
              f.get('cut_type') or None,
              int(f['num_cuts']) if f.get('num_cuts') else None,
              int(f['grain_jar_id']) if f.get('grain_jar_id') else None))
+        conn.execute("UPDATE batches SET targets_source='manual' WHERE id=last_insert_rowid()")  # B-008
         conn.commit(); conn.close()
         flash(f"Batch '{f['label']}' added.", 'success')
         return redirect(url_for('batches'))
@@ -2867,6 +2868,10 @@ def batch_edit(batch_id):
              int(f['num_cuts']) if f.get('num_cuts') else None,
              int(f['grain_jar_id']) if f.get('grain_jar_id') else None,
              batch_id))
+        # B-008: targets typed on the edit form become 'manual', only when they change.
+        if (round(float(f.get('target_temp') or 72), 2), round(float(f.get('target_humidity') or 90), 2)) != \
+                tuple(round(v, 2) if v is not None else None for v in (batch['target_temp_f'], batch['target_humidity_rh'])):
+            conn.execute("UPDATE batches SET targets_source='manual' WHERE id=?", (batch_id,))
         conn.commit(); conn.close()
         flash(f"Batch '{f['label']}' updated.", 'success')
         return redirect(url_for('batch_detail', batch_id=batch_id))

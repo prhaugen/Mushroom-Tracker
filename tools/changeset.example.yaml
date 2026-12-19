@@ -5,7 +5,7 @@ approval: A-0000          # the approvals.md line Paul said yes to
 author: tracker-dev
 created: 2026-01-01
 description: Remove the default roadmap milestones and stop init_db() re-seeding them.
-schema_version: "3"       # optional; refused if the DB is on another version
+schema_version: "4"       # optional; refused if the DB is on another version
 ops:
   - op: delete
     table: roadmap_milestones

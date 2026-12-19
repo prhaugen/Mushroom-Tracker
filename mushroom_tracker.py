@@ -33,7 +33,7 @@ try:
 except ImportError:
     RICH = False
 
-SCHEMA_VERSION = "3"  # 3: entry_log table, batches.wet_weight_g (B-005 quick entry)
+SCHEMA_VERSION = "4"  # 3: entry_log, batches.wet_weight_g (B-005); 4: batches.colonization_target_temp_f, targets_source (B-008)
 STATUSES    = ["colonizing","colonized","pinning","fruiting","resting","done","contaminated","aborted"]
 LIFECYCLE   = ["colonizing","colonized","pinning","fruiting","resting"]
 SPAWN_TYPES = ["grain","sawdust","plug","liquid_culture","agar","other"]
@@ -867,6 +867,13 @@ def init_db():
     if "wet_weight_g" not in {r[1] for r in c.execute("PRAGMA table_info(batches)")}:
         c.execute("ALTER TABLE batches ADD COLUMN wet_weight_g REAL")
 
+    # Schema 4 (B-008): colonizing target and where the fruiting targets came
+    # from ('species', 'chamber', 'default'). Nullable; existing rows stay NULL.
+    _b4_cols = {r[1] for r in c.execute("PRAGMA table_info(batches)")}
+    for col, typedef in (("colonization_target_temp_f", "REAL"), ("targets_source", "TEXT")):
+        if col not in _b4_cols:
+            c.execute(f"ALTER TABLE batches ADD COLUMN {col} {typedef}")
+
     # Seed roadmap milestones only on a fresh install. Once _meta has
     # 'roadmap_seeded', never re-seed, even if the table is emptied. A DB that
     # already has rows but no flag is left alone (the flag comes from a change set).
@@ -1067,6 +1074,7 @@ def cmd_batch_add(args):
          inoc_dt,sp_type or None,sp_str or None,
          float(sp_rate) if sp_rate else None,sp_src or None,sp_lot or None,
          status,notes or None))
+    conn.execute("UPDATE batches SET targets_source='default' WHERE id=last_insert_rowid()")  # B-008: column defaults 72/90
     conn.commit()
     bid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
     conn.close()

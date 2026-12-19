@@ -97,9 +97,9 @@ class QuickEntryBase(unittest.TestCase):
 
 
 class TestSchema(QuickEntryBase):
-    def test_fresh_db_has_entry_log_and_version_3(self):
-        self.assertEqual(mushroom_tracker.SCHEMA_VERSION, "3")
-        self.assertEqual(query(self.db, "SELECT value FROM _meta WHERE key='schema_version'")[0][0], "3")
+    def test_fresh_db_has_entry_log_and_current_version(self):
+        self.assertEqual(mushroom_tracker.SCHEMA_VERSION, "4")
+        self.assertEqual(query(self.db, "SELECT value FROM _meta WHERE key='schema_version'")[0][0], "4")
         cols = [r[1] for r in query(self.db, "PRAGMA table_info(entry_log)")]
         self.assertEqual(cols, ["id", "logged_at", "action", "batch_label", "values_json",
                                 "row_ids_json", "source", "reviewed_at", "form_token"])
@@ -117,7 +117,7 @@ class TestSchema(QuickEntryBase):
         self.add_batch("OLD-001", status="resting", total_flushes=2, total_yield_g=410.0, notes="made-up")
         before = query(self.db, "SELECT * FROM batches ORDER BY id")
         init_temp_db(self.db)
-        self.assertEqual(query(self.db, "SELECT value FROM _meta WHERE key='schema_version'")[0][0], "3")
+        self.assertEqual(query(self.db, "SELECT value FROM _meta WHERE key='schema_version'")[0][0], "4")
         self.assertTrue(query(self.db, "SELECT 1 FROM sqlite_master WHERE name='entry_log'"))
         cols = [r[1] for r in query(self.db, "PRAGMA table_info(batches)")]
         self.assertEqual(cols[-1], "wet_weight_g")
@@ -173,10 +173,10 @@ class TestNewBlock(QuickEntryBase):
                               "colonization_start_date, status, target_temp_f, target_humidity_rh "
                               "FROM batches WHERE label IN ('KO-006','KO-007','KO-008','KO-009') ORDER BY label")
         self.assertEqual(rows, [
-            ("KO-006", "King Oyster", 1, 2, TODAY, TODAY, "colonizing", 72.0, 90.0),
-            ("KO-007", "King Oyster", 0, 1, "2026-01-05", "2026-01-05", "colonizing", 72.0, 90.0),
-            ("KO-008", "King Oyster", 0, 1, "2026-01-05", "2026-01-05", "colonizing", 72.0, 90.0),
-            ("KO-009", "King Oyster", 0, 1, "2026-01-05", "2026-01-05", "colonizing", 72.0, 90.0),
+            ("KO-006", "King Oyster", 1, 2, TODAY, TODAY, "colonizing", 60.0, 90.0),
+            ("KO-007", "King Oyster", 0, 1, "2026-01-05", "2026-01-05", "colonizing", 60.0, 90.0),
+            ("KO-008", "King Oyster", 0, 1, "2026-01-05", "2026-01-05", "colonizing", 60.0, 90.0),
+            ("KO-009", "King Oyster", 0, 1, "2026-01-05", "2026-01-05", "colonizing", 60.0, 90.0),
         ])
         log = self.log_rows()
         self.assertEqual(len(log), 2)                 # one row per save, not per block

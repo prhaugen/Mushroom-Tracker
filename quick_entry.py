@@ -9,8 +9,10 @@ HMAC-bound to a random per-session value, so it also guards against CSRF.
 
 How it differs from the existing routes:
 - New block mirrors /batch/add with an otherwise empty form (status
-  colonizing, 72 F / 90 % targets, inoculation and colonization start = date),
-  and also writes batches.wet_weight_g plus a batch note with the wet weight.
+  colonizing, inoculation and colonization start = date), and also writes
+  batches.wet_weight_g plus a batch note with the wet weight. Targets come
+  from species_targets.resolve_targets (B-008): species, else chamber, else
+  72 F / 90 %, with targets_source and colonization_target_temp_f.
 - Harvest differs from /batch/<id>/flush/add: the flush number is always
   total_flushes + 1 (not typed), pinning_date comes from
   batches.pinning_started_at and may be NULL, no quality rating or notes.
@@ -54,6 +56,7 @@ from flask import Blueprint, flash, redirect, render_template, request, session,
 from werkzeug.exceptions import RequestEntityTooLarge
 
 import mushroom_tracker as _mt
+from species_targets import SPECIES_DB_COLUMNS, resolve_targets
 
 bp = Blueprint("quick", __name__)
 
@@ -281,7 +284,8 @@ def add_blocks(conn, form):
         chamber_id = int(form.get("chamber_id") or 0)
     except ValueError:
         chamber_id = 0
-    if not conn.execute("SELECT 1 FROM chambers WHERE id=?", (chamber_id,)).fetchone():
+    chamber = conn.execute("SELECT * FROM chambers WHERE id=?", (chamber_id,)).fetchone()
+    if not chamber:
         raise EntryError("Pick a tent / chamber.")
     sourcing = form.get("sourcing")
     if sourcing not in ("own", "bought"):
@@ -291,17 +295,22 @@ def add_blocks(conn, form):
     token = _form_token(form)
 
     def work(c):
+        sp_rows = c.execute(f"SELECT {', '.join(SPECIES_DB_COLUMNS)} FROM species_db ORDER BY id").fetchall()
+        t = resolve_targets(species, chamber, sp_rows)
         start = next_label(c, code)
         labels, batch_ids, note_ids = [], [], []
         for i in range(1, count + 1):
             label = f"{code}-{start + i:03d}"
-            # Same columns and defaults as /batch/add with an otherwise empty form.
+            # Same columns as /batch/add with an otherwise empty form; targets per B-008.
             cur = c.execute("""INSERT INTO batches
                 (chamber_id, label, species, target_temp_f, target_humidity_rh,
+                 colonization_target_temp_f, targets_source,
                  straw_pct, hardwood_pct, bran_pct, gypsum_pct, coco_pct,
                  inoculation_date, colonization_start_date, sourced_block, status, wet_weight_g)
-                VALUES (?,?,?,72,90,0,0,0,0,0,?,?,?,'colonizing',?)""",
-                (chamber_id, label, species, day, day, sourced, wet_g))
+                VALUES (?,?,?,?,?,?,?,0,0,0,0,0,?,?,?,'colonizing',?)""",
+                (chamber_id, label, species, t["target_temp_f"], t["target_humidity_rh"],
+                 t["colonization_target_temp_f"], t["targets_source"],
+                 day, day, sourced, wet_g))
             bid = cur.lastrowid
             # Wet weight also goes in a note so it shows in the block's discussion.
             ncur = c.execute("INSERT INTO batch_notes (batch_id, body) VALUES (?,?)",
@@ -309,13 +318,27 @@ def add_blocks(conn, form):
             labels.append(label); batch_ids.append(bid); note_ids.append(ncur.lastrowid)
         values = {"code": code, "species": species, "count": count, "wet_weight_g": wet_g,
                   "chamber_id": chamber_id, "sourced_block": sourced, "date": day,
-                  "labels": labels}
+                  "labels": labels, "targets": t}
         label_text = labels[0] if count == 1 else f"{labels[0]}..{labels[-1]}"
         log_id = _log_entry(c, "new_block", label_text, values,
                             {"batches": batch_ids, "batch_notes": note_ids}, token)
-        return f"Added {', '.join(labels)}", log_id
+        return f"Added {', '.join(labels)}. {targets_text(t)}", log_id
 
     return _run_tx(conn, work)
+
+
+def targets_text(t):
+    """One line for the confirmation: fruiting targets, their source, colonizing."""
+    notes = []
+    if t.get("species_match_type") == "word":
+        notes.append(f"matched '{t['species_match']}'")
+    if t["species_range_too_wide"]:
+        notes.append("species range too wide")
+    text = (f"Targets {t['target_temp_f']:g} F / {t['target_humidity_rh']:g} % RH "
+            f"({t['targets_source']}" + (": " + "; ".join(notes) if notes else "") + ")")
+    if t["colonization_target_temp_f"] is not None:
+        text += f", colonizing {t['colonization_target_temp_f']:g} F"
+    return text
 
 
 def log_harvest(conn, form):
