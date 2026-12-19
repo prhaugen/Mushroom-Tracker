@@ -1143,11 +1143,13 @@ def _start_scheduler(app):
         atexit.register(scheduler.shutdown)
         logger.info("Scheduler started — briefing at 06:00, Govee poll every 10 min")
 
-        # Load light schedules from DB
+        # Load light schedules from DB. B-027: mode=rw never creates the file;
+        # a missing DB just means no schedules to load.
         try:
             import sqlite3 as _sq
             import mushroom_tracker as _mt
-            _conn = _sq.connect(str(_mt.DB_PATH))
+            _uri = f"file:{Path(_mt.DB_PATH).resolve().as_posix()}?mode=rw"
+            _conn = _sq.connect(_uri, uri=True, timeout=10)
             _conn.row_factory = _sq.Row
             _load_light_schedules(scheduler, app, _conn)
             _conn.close()

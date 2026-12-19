@@ -3409,13 +3409,27 @@ def briefing_gemini_run():
 
 # ── Scheduler ─────────────────────────────────────────────────────────────────
 
-if not app.debug or os.environ.get('WERKZEUG_RUN_MAIN') == 'true':
+# B-027: the scheduler (briefing, Govee poll, light schedules) starts at app
+# start-up, after init_db(), never at import. Starting it at import made
+# "import mushroom_app" (tests, tools, fresh checkouts) connect to the prod DB
+# path for the light schedules, and sqlite3.connect created an empty
+# mushroom_data.db. mushroom_agent.init_scheduler still guards one scheduler per
+# process (B-018).
+_scheduler = None
+
+
+def start_background_jobs():
+    """Start the APScheduler jobs once. Called from the __main__ block below."""
+    global _scheduler
+    if app.debug and os.environ.get('WERKZEUG_RUN_MAIN') != 'true':
+        return _scheduler   # Werkzeug reloader parent: the child process starts it
     try:
         from mushroom_agent import init_scheduler
         _scheduler = init_scheduler(app)
     except Exception as _e:
         import logging
         logging.getLogger(__name__).warning("Could not start briefing scheduler: %s", _e)
+    return _scheduler
 
 
 # ── Govee API ─────────────────────────────────────────────────────────────────
@@ -4494,7 +4508,8 @@ def ask():
 
 
 if __name__ == '__main__':
-    init_db()
+    init_db()                  # creates the DB on a fresh install (B-003)
+    start_background_jobs()    # B-027: after init_db, so light schedules can load
     from waitress import serve
     print("\n  Mushroom Tracker v2 running at http://localhost:5000\n")
     serve(app, host='0.0.0.0', port=5000, threads=8)
