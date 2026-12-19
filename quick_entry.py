@@ -38,6 +38,9 @@ How it differs from the existing routes:
   aborted; the note goes to batch_notes (batches.notes is never overwritten);
   no contamination_type is set. Date fields follow batch_update.
 
+B-026: after a new-block save the page shows one Label button per block (the
+label PNG from labels.py, opened in a new tab); the entry log links them too.
+
 Photos are saved only under $MUSHROOM_OPS_DIR/inbox/photos/, never in the
 repo. The file name is built from the batch id and a [A-Za-z0-9_-] slug of
 the label; the upload is capped at 25 MB while streaming (request limit set
@@ -551,7 +554,7 @@ def end_block(conn, form, photo=None):
 
 # ── Routes ────────────────────────────────────────────────────────────────────
 
-def _page(status=200, error=None, active=None, form=None):
+def _page(status=200, error=None, active=None, form=None, new_labels=()):
     conn = _connect()
     try:
         # B-009: no retired chambers. B-010: incubators for new blocks, the rest for moves.
@@ -576,6 +579,7 @@ def _page(status=200, error=None, active=None, form=None):
                            open_batches=open_batches,
                            photos_enabled=photo_dir() is not None, error=error,
                            active=active, form=form or {}, max_count=MAX_COUNT,
+                           new_labels=new_labels,
                            tokens={a: new_form_token() for a in ("block", "move", "harvest", "end")},
                            today=today), status
 
@@ -590,7 +594,19 @@ def _limit_request_size():
 @bp.route("/quick")
 def quick():
     _mt.init_db()
-    return _page(active=request.args.get("a"))
+    # B-026: Label buttons for the blocks the last save added (shown once).
+    return _page(active=request.args.get("a"), new_labels=session.pop("quick_new_labels", ()))
+
+
+def _new_block_labels(conn, log_id):
+    """[(batch_id, label), ...] written by one new_block entry_log row."""
+    row = conn.execute("SELECT values_json, row_ids_json FROM entry_log WHERE id=?",
+                       (log_id,)).fetchone()
+    if row is None:
+        return []
+    ids = json.loads(row["row_ids_json"] or "{}").get("batches", [])
+    labels = json.loads(row["values_json"] or "{}").get("labels", [])
+    return [[bid, lab] for bid, lab in zip(ids, labels)]
 
 
 _ACTIONS = {"block": add_blocks, "move": move_to_fruiting, "harvest": log_harvest, "end": end_block}
@@ -616,6 +632,8 @@ def quick_save(action):
             message, log_id = writer(conn, form, photo)
         else:
             message, log_id = writer(conn, form)
+        if action == "block":
+            session["quick_new_labels"] = _new_block_labels(conn, log_id)
     except AlreadySaved as exc:
         # Do not pre-fill: a fresh token plus the old values invites a real duplicate.
         return _page(409, str(exc), action)

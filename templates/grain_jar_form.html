@@ -6,7 +6,10 @@
     <div class="page-title">{{ 'Edit' if jar else 'Log' }} Grain Jar</div>
     <div class="page-sub">Track an inoculated jar from LC lot through colonization outcome</div>
   </div>
-  <a href="{{ url_for('grain_jars_list') }}" class="btn btn-ghost btn-sm">← Back</a>
+  <div class="gap-row">
+    {% if jar %}<a href="{{ url_for('labels.label_png', kind='grain-jar', obj_id=jar.id) }}" target="_blank" rel="noopener" class="btn btn-ghost btn-sm" title="Label PNG for the label printer app">Label</a>{% endif %}
+    <a href="{{ url_for('grain_jars_list') }}" class="btn btn-ghost btn-sm">← Back</a>
+  </div>
 </div>
 
 <div class="form-wrap">

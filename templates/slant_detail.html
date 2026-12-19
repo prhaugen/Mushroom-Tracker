@@ -26,6 +26,7 @@
   </div>
   <div class="gap-row">
     <a href="{{ url_for('slant_edit', slant_id=slant.id) }}" class="btn btn-ghost btn-sm">Edit</a>
+    <a href="{{ url_for('labels.label_png', kind='slant', obj_id=slant.id) }}" target="_blank" rel="noopener" class="btn btn-ghost btn-sm" title="Label PNG for the label printer app">Label</a>
     <form method="POST" action="{{ url_for('slant_delete', slant_id=slant.id) }}"
           onsubmit="return confirm('Delete this slant and all its use history?')">
       <button class="btn btn-ghost btn-sm" style="color:var(--red)">Delete</button>

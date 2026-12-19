@@ -9,7 +9,10 @@
     </div>
     <div class="page-title">{{ slant.label if slant else 'Add Slant' }}</div>
   </div>
-  <a href="{{ url_for('slants_list') }}" class="btn btn-ghost btn-sm">Back</a>
+  <div class="gap-row">
+    {% if slant %}<a href="{{ url_for('labels.label_png', kind='slant', obj_id=slant.id) }}" target="_blank" rel="noopener" class="btn btn-ghost btn-sm" title="Label PNG for the label printer app">Label</a>{% endif %}
+    <a href="{{ url_for('slants_list') }}" class="btn btn-ghost btn-sm">Back</a>
+  </div>
 </div>
 
 <div class="card form-wrap">

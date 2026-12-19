@@ -22,6 +22,7 @@
     {% endif %}
     <a href="{{ url_for('sales_add', batch_id=batch.id) }}" class="btn btn-secondary btn-sm">+ Log Sale</a>
     <a href="{{ url_for('batch_edit', batch_id=batch.id) }}" class="btn btn-ghost btn-sm">Edit Batch</a>
+    <a href="{{ url_for('labels.label_png', kind='batch', obj_id=batch.id) }}" target="_blank" rel="noopener" class="btn btn-ghost btn-sm" title="Label PNG for the label printer app">Label</a>
     <form method="POST" action="{{ url_for('batch_delete', batch_id=batch.id) }}" style="display:inline"
           onsubmit="return confirm('Delete batch {{ batch.label }}? This will also delete {{ flushes|length }} flush(es) and all associated sales. This cannot be undone.')">
       <button type="submit" class="btn btn-danger btn-sm">Delete</button>

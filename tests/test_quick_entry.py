@@ -16,6 +16,8 @@ from tests.helpers import ROOT, init_temp_db, query
 
 import mushroom_tracker
 import quick_entry
+import labels  # noqa: F401  B-026: import before the patch.dict below, which drops modules first
+               # imported inside it, so tests patch the same labels module the app uses
 
 # Importing mushroom_app starts the APScheduler; stub it so tests never run jobs.
 _fake_agent = types.ModuleType("mushroom_agent")

@@ -1342,6 +1342,9 @@ def build(toc=None, target=None):
             "were found (see How Targets Are Chosen in Section 6.1).",
             "A block still in incubation has no fruiting chamber yet; its environment charts "
             "use the incubation chamber's readings.",
+            "<b>Label</b> (top-right, also on Edit Batch) opens a 40 x 30 mm label image for the "
+            "block in a new tab: code, species, inoculation date and a QR code back to this page. "
+            "See Labels in Section 7.8.",
         ]),
         sp(10),
         h3("Environment Charts"),
@@ -1755,6 +1758,28 @@ def build(toc=None, target=None):
           "action, the values saved, the rows written and the time. Use it for a weekly "
           "review of what was logged from the phone. Fix mistakes on the regular edit pages, "
           "or with a reviewed change set (see Data &amp; Backup in Section 29)."),
+        sp(10),
+        h2("7.8  Labels"),
+        p("After you save a new block, the Quick page shows a <b>Label</b> button for each "
+          "block added (the Entry log lists them too). Blocks, grain jars, LC jars and slants "
+          "also have a <b>Label</b> button on their detail or edit page. It opens a black and "
+          "white 40 x 30 mm label image in a new tab; on the phone, save or share it to the "
+          "label printer's app and print it there. The tracker never prints by itself."),
+        sp(4),
+        bullet([
+            "The label shows the code (large), the species (smaller and wrapped when long), "
+            "the date the item was made (inoculation date for blocks and grain jars, prepared "
+            "date for LC jars, made date for slants) and a QR code that opens the item's page.",
+            "Grain jars and LC jars have no label of their own, so their code is made from the "
+            "record number: <b>GJ-012</b>, <b>LCJ-012</b>.",
+            "The image is 203 dpi. If your printer app wants a sharper image, add "
+            "<b>?dpi=300</b> to the label address.",
+            "The QR code points to the address set in <b>MUSHROOM_LABEL_BASE_URL</b> (for example "
+            "<b>http://&lt;computer's IP address&gt;:5000</b>). Without it the label uses the "
+            "address you opened the page with, and swaps <b>localhost</b> for the computer's "
+            "network address so a phone can open it. Set it if the computer's address changes "
+            "often (give the PC a fixed address in your router), then restart the app.",
+        ]),
     ]
 
     story.append(PageBreak())

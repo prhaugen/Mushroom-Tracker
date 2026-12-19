@@ -8,6 +8,8 @@
 .ql-meta{font-size:12px;color:var(--text-muted)}
 .ql-vals{font-size:13px;color:var(--text-muted);margin-top:6px;word-break:break-word}
 .ql-days a{margin-right:10px;color:var(--text-muted)}
+.ql-labels{font-size:13px;color:var(--text-muted);margin-top:6px}
+.ql-labels a{display:inline-block;margin:4px 8px 0 0;padding:8px 12px;border:1px solid var(--border);border-radius:8px;color:var(--green);text-decoration:none}
 </style>
 <div style="max-width:760px;margin:0 auto">
   <div class="page-head-row">
@@ -30,6 +32,11 @@
       {% for k, v in e['values'].items() %}{% if v is not none %}{{ k }}={{ v }}{% if not loop.last %}; {% endif %}{% endif %}{% endfor %}
     </div>
     <div class="ql-meta">rows: {% for t, ids in e.row_ids.items() %}{{ t }} {{ ids|join(',') }}{% if not loop.last %} · {% endif %}{% endfor %}</div>
+    {% if e.action == 'new_block' and e.row_ids.get('batches') %}
+    <div class="ql-labels">Label:
+      {% for bid in e.row_ids.batches %}<a href="{{ url_for('labels.label_png', kind='batch', obj_id=bid) }}" target="_blank" rel="noopener">{{ (e['values'].get('labels') or [])[loop.index0] if (e['values'].get('labels') or [])|length > loop.index0 else '#' ~ bid }}</a>{% endfor %}
+    </div>
+    {% endif %}
   </div>
   {% else %}
   <div class="ql-meta">No entries in this window.</div>

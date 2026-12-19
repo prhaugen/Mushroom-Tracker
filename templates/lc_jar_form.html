@@ -10,7 +10,10 @@
     <div class="page-title">{{ 'Edit LC Jar' if lc_jar else 'Log LC Jar' }}</div>
     <div class="page-sub">Liquid culture jar — from a purchased syringe, agar plate, or direct tissue clone</div>
   </div>
-  <a href="{{ url_for('lc_jars_list') }}" class="btn btn-ghost btn-sm">Back</a>
+  <div class="gap-row">
+    {% if lc_jar %}<a href="{{ url_for('labels.label_png', kind='lc-jar', obj_id=lc_jar.id) }}" target="_blank" rel="noopener" class="btn btn-ghost btn-sm" title="Label PNG for the label printer app">Label</a>{% endif %}
+    <a href="{{ url_for('lc_jars_list') }}" class="btn btn-ghost btn-sm">Back</a>
+  </div>
 </div>
 
 <div class="card form-wrap">

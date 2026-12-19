@@ -42,6 +42,8 @@ from species_targets import match_name, normalized_keys  # B-012: one species ma
 from species_targets import (timeline_index, timeline_for,  # B-017: species_db fallback
                              species_db_rows, clear_species_db_cache)
 app.register_blueprint(_quick_bp)
+from labels import bp as _labels_bp  # B-026 printable labels
+app.register_blueprint(_labels_bp)
 
 # B-012: keyed by species_targets.normalize(name), so the batch form's JS (which
 # normalises the same way) and the server agree on "Lion's Mane" -> 'lions mane'.

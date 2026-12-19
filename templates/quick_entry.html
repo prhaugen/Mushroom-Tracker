@@ -31,10 +31,23 @@
 .q-hint{font-size:13px;color:var(--text-muted);margin-top:6px}
 .q-links{display:flex;justify-content:space-between;font-size:14px;margin-top:8px}
 .q-links a{color:var(--text-muted)}
+.q-labels{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px;font-size:15px}
+.q-labels a{display:inline-flex;align-items:center;min-height:48px;padding:0 16px;border-radius:10px;
+  border:1px solid var(--green);color:var(--green);font-weight:700;text-decoration:none;font-size:17px}
 </style>
 
 <div class="q-wrap">
   <div class="page-title" style="margin-bottom:12px">Quick entry</div>
+
+  {% if new_labels %}
+  {# B-026: opens the label PNG in a new tab; save or share it to the label app. #}
+  <div class="q-labels" id="q-new-labels">
+    <span>Label:</span>
+    {% for bid, lab in new_labels %}
+    <a href="{{ url_for('labels.label_png', kind='batch', obj_id=bid) }}" target="_blank" rel="noopener">{{ lab }}</a>
+    {% endfor %}
+  </div>
+  {% endif %}
 
   {% if error %}<div class="q-error" role="alert">{{ error }} Nothing was saved.</div>{% endif %}
 

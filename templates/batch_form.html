@@ -13,7 +13,10 @@
     <div class="page-sub">{{ chamber.name }}</div>
   </div>
   {% if editing %}
-  <a href="{{ url_for('batch_detail', batch_id=batch.id) }}" class="btn btn-ghost btn-sm">Back</a>
+  <div class="gap-row">
+    <a href="{{ url_for('labels.label_png', kind='batch', obj_id=batch.id) }}" target="_blank" rel="noopener" class="btn btn-ghost btn-sm" title="Label PNG for the label printer app">Label</a>
+    <a href="{{ url_for('batch_detail', batch_id=batch.id) }}" class="btn btn-ghost btn-sm">Back</a>
+  </div>
   {% else %}
   <a href="{{ url_for('batches') }}" class="btn btn-ghost btn-sm">Back</a>
   {% endif %}

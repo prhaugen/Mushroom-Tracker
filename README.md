@@ -23,7 +23,7 @@ cd Mushroom-Tracker
 ### 2. Install dependencies
 
 ```bash
-pip install flask rich waitress anthropic apscheduler google-generativeai pyyaml
+pip install flask rich waitress anthropic apscheduler google-generativeai pyyaml pillow
 ```
 
 | Package | Purpose |
@@ -35,6 +35,7 @@ pip install flask rich waitress anthropic apscheduler google-generativeai pyyaml
 | `apscheduler` | Runs scheduled jobs: daily briefing, Govee sensor poll, light schedules |
 | `google-generativeai` | Gemini API SDK (alternative AI briefing model) |
 | `pyyaml` | Reads change sets for `tools/apply_changeset.py` (and its tests) |
+| `pillow` | Draws the 40 x 30 mm label images (Label buttons) |
 
 > **Optional:** Install `reportlab` if you want to regenerate the PDF guides:
 > ```bash
@@ -57,6 +58,8 @@ The app reads API keys and credentials from Windows user environment variables.
 | `GOVEE_API_KEY` | Govee sensor auto-sync, light control | Govee Developer Platform |
 | `GMAIL_APP_PASSWORD` | Email alerts | Google Account → Security → 2-Step Verification → App Passwords |
 | `MUSHROOM_OPS_DIR` | Quick-entry photos and change-set backups | A private folder of your choice **outside the repo** (photos go to `inbox/photos/`, backups to `backups/`) |
+
+| `MUSHROOM_LABEL_BASE_URL` | Optional: the address the label QR codes point to | The address your phone uses to open the app, e.g. `http://<PC's LAN address>:5000`. Unset: the address the page was opened with; `localhost` is swapped for the PC's LAN address |
 
 All features work without these keys except their respective functions. If a key is missing, the app disables that feature gracefully rather than crashing. Without `MUSHROOM_OPS_DIR` (or if it points inside the app folder), quick-entry photos are switched off.
 
