@@ -58,8 +58,10 @@ def active_db_path():
 
 
 def get_db():
-    conn = sqlite3.connect(str(active_db_path()))
+    conn = sqlite3.connect(str(active_db_path()), timeout=10)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=5000")
     return conn
 
 
@@ -3265,7 +3267,7 @@ def _govee_request(path: str, api_key: str, body: dict | None = None) -> dict:
     method = 'POST' if body else 'GET'
     req = urllib.request.Request(_GOVEE_BASE + path, data=data,
                                  headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with urllib.request.urlopen(req, timeout=10) as resp:
         return json.loads(resp.read().decode())
 
 
@@ -3305,57 +3307,73 @@ def govee_sync_all(app=None):
         ctx.push()
 
     try:
-        conn = get_db()
-        devices = conn.execute(
-            "SELECT * FROM govee_devices WHERE enabled=1"
-        ).fetchall()
+        # Phase 1: read device list and recent-log check, then close the connection
+        # before doing any network I/O so we don't hold a write lock during HTTP calls.
+        try:
+            conn = get_db()
+            devices = conn.execute("SELECT * FROM govee_devices WHERE enabled=1").fetchall()
+            devices = list(devices)
+            now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+            recent_keys = set()
+            for dev in devices:
+                row = conn.execute("""
+                    SELECT id FROM environment_logs
+                    WHERE chamber_id IS ? AND shelf IS ?
+                      AND logged_at >= datetime('now', '-8 minutes')
+                    LIMIT 1
+                """, (dev['chamber_id'], dev['shelf'])).fetchone()
+                if row:
+                    recent_keys.add(dev['device_id'])
+            conn.close()
+        except Exception as e:
+            return 0, 0, [f'DB read error (skipping poll): {e}']
 
-        inserted = skipped = 0
+        # Phase 2: HTTP calls with no DB connection held.
         errors = []
-        now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        results = []  # list of (dev, readings) to write
+        skipped = len(recent_keys)
 
         for dev in devices:
+            if dev['device_id'] in recent_keys:
+                continue
             try:
                 readings = _govee_get_state(api_key, dev['device_id'], dev['sku'])
                 if not readings.get('temp_f') or not readings.get('humidity_rh'):
                     skipped += 1
                     continue
-
-                # Skip if a reading for this chamber/ambient slot exists within the last 8 minutes
-                chamber_id = dev['chamber_id']  # NULL for ambient
-                recent = conn.execute("""
-                    SELECT id FROM environment_logs
-                    WHERE chamber_id IS ? AND shelf IS ?
-                      AND logged_at >= datetime('now', '-8 minutes')
-                    LIMIT 1
-                """, (chamber_id, dev['shelf'])).fetchone()
-                if recent:
-                    skipped += 1
-                    continue
-
-                conn.execute("""
-                    INSERT INTO environment_logs
-                    (chamber_id, logged_at, phase, temp_f, humidity_rh, co2_ppm, shelf)
-                    VALUES (?, ?, 'fruiting', ?, ?, ?, ?)
-                """, (chamber_id, now_str,
-                      readings['temp_f'], readings['humidity_rh'],
-                      readings.get('co2_ppm'), dev['shelf']))
-
-                conn.execute(
-                    "UPDATE govee_devices SET last_synced=? WHERE device_id=?",
-                    (now_str, dev['device_id']))
-                inserted += 1
-
-                if chamber_id:
-                    _check_env_alerts(conn, chamber_id,
-                                      readings['temp_f'], readings['humidity_rh'],
-                                      readings.get('co2_ppm'))
-
+                results.append((dev, readings))
             except Exception as e:
                 errors.append(f"{dev['device_name']}: {e}")
 
-        conn.commit()
-        conn.close()
+        # Phase 3: short write transaction — DB held for milliseconds, not seconds.
+        inserted = 0
+        if results:
+            try:
+                conn = get_db()
+                try:
+                    for dev, readings in results:
+                        chamber_id = dev['chamber_id']
+                        conn.execute("""
+                            INSERT INTO environment_logs
+                            (chamber_id, logged_at, phase, temp_f, humidity_rh, co2_ppm, shelf)
+                            VALUES (?, ?, 'fruiting', ?, ?, ?, ?)
+                        """, (chamber_id, now_str,
+                              readings['temp_f'], readings['humidity_rh'],
+                              readings.get('co2_ppm'), dev['shelf']))
+                        conn.execute(
+                            "UPDATE govee_devices SET last_synced=? WHERE device_id=?",
+                            (now_str, dev['device_id']))
+                        inserted += 1
+                        if chamber_id:
+                            _check_env_alerts(conn, chamber_id,
+                                              readings['temp_f'], readings['humidity_rh'],
+                                              readings.get('co2_ppm'))
+                    conn.commit()
+                finally:
+                    conn.close()
+            except Exception as e:
+                errors.append(f'DB write error: {e}')
+
         return inserted, skipped, errors
     finally:
         if ctx:
