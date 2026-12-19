@@ -51,19 +51,23 @@ def _abs_week(year: int, week: int) -> int:
 
 # ── Individual gate evaluators ────────────────────────────────────────────────
 
-def _eval_contam_rate(conn, threshold: float) -> dict:
+def _eval_contam_rate(conn, threshold: float, today: date = None) -> dict:
+    # inoculation_date is a local date; SQLite's date('now') is the UTC date,
+    # which is already tomorrow on a US evening. Use the local date.
+    today = today or date.today()
     try:
         rows = conn.execute("""
             SELECT contamination_flag
             FROM batches
-            WHERE inoculation_date >= date('now', '-90 days')
+            WHERE inoculation_date >= ?
               AND inoculation_date IS NOT NULL
               AND (
                 contamination_flag = 1
                 OR status = 'done'
-                OR inoculation_date <= date('now', '-14 days')
+                OR inoculation_date <= ?
               )
-        """).fetchall()
+        """, ((today - timedelta(days=90)).isoformat(),
+              (today - timedelta(days=14)).isoformat())).fetchall()
     except Exception:
         return {'status': 'pending', 'value': None,
                 'threshold': f'<{threshold}%', 'detail': 'Database error.'}

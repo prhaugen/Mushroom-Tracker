@@ -436,6 +436,9 @@ def _get_env_summary(conn, batch_info_map: dict):
             chamber_to_batches.setdefault(cid, []).append(bid)
 
     ph_b = ','.join('?' * len(batch_ids))
+    # B-020: logged_at is local time, so the 24-hour cutoff must be local too
+    # (SQLite's datetime('now') is UTC).
+    cutoff_24h = (datetime.now() - timedelta(hours=24)).strftime('%Y-%m-%d %H:%M:%S')
 
     if chamber_ids:
         ph_c = ','.join('?' * len(chamber_ids))
@@ -446,17 +449,17 @@ def _get_env_summary(conn, batch_info_map: dict):
                 (batch_id IN ({ph_b}))
                 OR (batch_id IS NULL AND chamber_id IN ({ph_c}))
             )
-              AND logged_at >= datetime('now', '-24 hours')
+              AND logged_at >= ?
             ORDER BY logged_at
-        """, batch_ids + chamber_ids).fetchall()
+        """, batch_ids + chamber_ids + [cutoff_24h]).fetchall()
     else:
         detail_rows = conn.execute(f"""
             SELECT batch_id, chamber_id, logged_at, temp_f, humidity_rh, co2_ppm
             FROM environment_logs
             WHERE batch_id IN ({ph_b})
-              AND logged_at >= datetime('now', '-24 hours')
+              AND logged_at >= ?
             ORDER BY logged_at
-        """, batch_ids).fetchall()
+        """, batch_ids + [cutoff_24h]).fetchall()
 
     # Attribute each row to the appropriate batch_id(s)
     by_batch: dict = {}

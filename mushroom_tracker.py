@@ -1288,8 +1288,9 @@ def cmd_env_log(args):
     light    = _ask("Light hours (optional)")
     misting  = _ask("Misting count (optional)")
     notes    = _ask("Notes (optional)")
-    conn.execute("INSERT INTO environment_logs(chamber_id,phase,temp_f,humidity_rh,co2_ppm,fae_fan_cycles_day,light_hours,misting_count,notes) VALUES(?,?,?,?,?,?,?,?,?)",
-                 (chamber["id"],phase,float(temp),float(humidity),
+    # B-019: write local time explicitly; the column default is UTC.
+    conn.execute("INSERT INTO environment_logs(chamber_id,logged_at,phase,temp_f,humidity_rh,co2_ppm,fae_fan_cycles_day,light_hours,misting_count,notes) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                 (chamber["id"],datetime.now().strftime("%Y-%m-%d %H:%M:%S"),phase,float(temp),float(humidity),
                   float(co2) if co2 else None,int(fae) if fae else None,
                   float(light) if light else None,int(misting) if misting else None,notes or None))
     conn.commit(); conn.close()

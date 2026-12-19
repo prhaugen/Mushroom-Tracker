@@ -289,6 +289,22 @@ def api_next_label():
 
 
 # ── Chamber Suggestion API ────────────────────────────────────────────────────
+def _chamber_env_24h(conn, chamber_id, now=None):
+    """Average temp/RH, count and last reading for one chamber over the last 24 h.
+
+    B-020: logged_at is local time, so the cutoff is local too (SQLite's
+    datetime('now') is UTC and shifted the window by the UTC offset).
+    """
+    now = now or datetime.now()
+    cutoff = (now - timedelta(hours=24)).strftime('%Y-%m-%d %H:%M:%S')
+    return conn.execute("""
+        SELECT ROUND(AVG(temp_f),1) avg_temp, ROUND(AVG(humidity_rh),1) avg_hum,
+               COUNT(*) cnt, MAX(logged_at) last_at
+        FROM environment_logs
+        WHERE chamber_id=? AND logged_at >= ?
+    """, (chamber_id, cutoff)).fetchone()
+
+
 @app.route('/api/chamber-suggest', methods=['POST'])
 def chamber_suggest():
     """Claude AI chamber recommendation: species requirements vs actual chamber readings."""
@@ -316,12 +332,7 @@ def chamber_suggest():
 
     chamber_info = []
     for ch in chambers:
-        env = conn.execute("""
-            SELECT ROUND(AVG(temp_f),1) avg_temp, ROUND(AVG(humidity_rh),1) avg_hum,
-                   COUNT(*) cnt, MAX(logged_at) last_at
-            FROM environment_logs
-            WHERE chamber_id=? AND logged_at >= datetime('now','-24 hours')
-        """, (ch['id'],)).fetchone()
+        env = _chamber_env_24h(conn, ch['id'])
 
         active = conn.execute("""
             SELECT COUNT(*) cnt,
@@ -1934,11 +1945,14 @@ def env_log():
 
     if request.method == 'POST':
         f = request.form
+        # B-019: logged_at is local time (like the Govee poll); never let it
+        # fall to the column's CURRENT_TIMESTAMP default, which is UTC.
         conn.execute("""INSERT INTO environment_logs
-            (chamber_id,batch_id,phase,temp_f,humidity_rh,co2_ppm,
+            (chamber_id,logged_at,batch_id,phase,temp_f,humidity_rh,co2_ppm,
              fae_fan_cycles_day,light_hours,misting_count,notes,shelf)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
             (chamber['id'],
+             datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
              int(f['batch_id']) if f.get('batch_id') else None,
              f.get('phase','fruiting'),
              float(f['temp_f']), float(f['humidity_rh']),
@@ -4055,14 +4069,12 @@ def _parse_govee_csv(conn, content, chamber_id, shelf=None):
     use_celsius = False
     headers_found = False
 
-    if chamber_id is not None:
-        existing = {r[0] for r in conn.execute(
-            "SELECT logged_at FROM environment_logs WHERE chamber_id=?", (chamber_id,)
-        ).fetchall()}
-    else:
-        existing = {r[0] for r in conn.execute(
-            "SELECT logged_at FROM environment_logs WHERE chamber_id IS NULL"
-        ).fetchall()}
+    # B-021: a reading is a duplicate only for the same chamber AND shelf, so a
+    # second shelf's sensor at the same timestamp is kept. IS matches NULL.
+    existing = {r[0] for r in conn.execute(
+        "SELECT logged_at FROM environment_logs WHERE chamber_id IS ? AND shelf IS ?",
+        (chamber_id, shelf)
+    ).fetchall()}
 
     inserted = skipped = updated = 0
 
@@ -4120,8 +4132,8 @@ def _parse_govee_csv(conn, content, chamber_id, shelf=None):
                     conn.execute(
                         "UPDATE environment_logs SET co2_ppm=? "
                         "WHERE chamber_id IS NULL AND batch_id IS NULL "
-                        "AND logged_at=? AND co2_ppm IS NULL",
-                        (co2_val, ts_str)
+                        "AND shelf IS ? AND logged_at=? AND co2_ppm IS NULL",
+                        (co2_val, shelf, ts_str)
                     )
                     updated += 1
                 except (ValueError, IndexError):
