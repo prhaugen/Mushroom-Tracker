@@ -20,6 +20,10 @@ How it differs from the existing routes:
   a species match stores them with targets_source 'species'; otherwise they
   stay NULL (targets_source NULL) until the move, because the tent is not
   known yet and a chamber or default fallback would not be honest.
+  B-011: the species is a BLOCK_CODES code or any species_db species
+  ("db:" + code shown + ":" + exact common_name); codes for the latter are
+  derived and kept unique by species_picker (see its docstring for the rule),
+  and a save is refused when the code changed since the page loaded.
 - Move to fruiting (B-010) is one transaction: chamber_id = the tent, status
   'colonized', colonization_end_date = fruiting_start_date = the move date,
   fruiting targets re-resolved by resolve_targets(species, tent, species_db)
@@ -69,26 +73,15 @@ from flask import Blueprint, flash, redirect, render_template, request, session,
 from werkzeug.exceptions import RequestEntityTooLarge
 
 import mushroom_tracker as _mt
+import species_picker
 from species_targets import SPECIES_DB_COLUMNS, resolve_targets
 
 bp = Blueprint("quick", __name__)
 
 REPO_ROOT = Path(__file__).resolve().parent
 
-# Confirmed block-code table: (code, label shown, species stored in batches).
-# Stored names follow existing rows ("Lions Mane") or species_db names.
-BLOCK_CODES = [
-    ("LP",   "Lion's Pride",                    "Lion's Pride"),
-    ("LPAW", "Lion's Paw",                      "Lion's Paw"),
-    ("LM",   "Lion's Mane (bought, strain unknown)", "Lions Mane"),
-    ("BO",   "Blue Oyster",                     "Blue Oyster"),
-    ("PPO",  "Princess Pearl Oyster",           "Princess Pearl"),
-    ("KO",   "King Oyster",                     "King Oyster"),
-    ("REI",  "Reishi",                          "Reishi"),
-    ("VP",   "Velvet Pioppino",                 "Velvet Pioppino"),
-    ("SNO",  "Snow Oyster",                     "Snow Oyster"),
-    ("GEN",  "Golden Enoki",                    "Golden Enoki"),
-]
+# Confirmed block-code table (B-011: defined in species_picker, the one code resolver).
+BLOCK_CODES = species_picker.BLOCK_CODES
 CODE_TO_SPECIES = {code: species for code, _, species in BLOCK_CODES}
 
 CLOSED_STATUSES = ("done", "contaminated", "aborted")
@@ -303,11 +296,20 @@ def pick_incubation_chamber(conn, raw_id):
     raise EntryError("Pick the incubation chamber.")
 
 
+def _species_choice(picker, raw):
+    """B-011: the picked species, refusing unknown values and stale codes."""
+    choice, shown = picker.parse(raw)
+    if choice is None:
+        raise EntryError("Pick a species from the list.")
+    if choice["code"] != shown:
+        raise EntryError(f"The code for {choice['name']} changed to {choice['code']} since the "
+                         "page loaded; check and save again.")
+    return choice
+
+
 def add_blocks(conn, form):
-    code = (form.get("code") or "").strip().upper()
-    if code not in CODE_TO_SPECIES:
-        raise EntryError("Pick a species code.")
-    species = CODE_TO_SPECIES[code]
+    raw_species = form.get("code")
+    _species_choice(species_picker.build(conn, BLOCK_CODES), raw_species)   # B-011
     wet_g = _grams(form.get("wet_weight_g"), "Wet weight")
     try:
         count = int(form.get("count") or 1)
@@ -324,6 +326,10 @@ def add_blocks(conn, form):
     token = _form_token(form)
 
     def work(c):
+        # B-011: rebuild inside the write lock so the code and its label series
+        # are consistent with what is in the DB right now.
+        choice = _species_choice(species_picker.build(c, BLOCK_CODES), raw_species)
+        code, species = choice["code"], choice["species"]
         t = resolve_targets(species, None, _species_rows(c))
         if t["targets_source"] != "species":
             # B-010: no tent yet, so no chamber/default fallback: set at the move.
@@ -348,7 +354,8 @@ def add_blocks(conn, form):
             ncur = c.execute("INSERT INTO batch_notes (batch_id, body) VALUES (?,?)",
                              (bid, f"Wet weight at logging: {wet_g:g} g (quick entry)"))
             labels.append(label); batch_ids.append(bid); note_ids.append(ncur.lastrowid)
-        values = {"code": code, "species": species, "count": count, "wet_weight_g": wet_g,
+        values = {"code": code, "species": species, "species_source": choice["source"],
+                  "count": count, "wet_weight_g": wet_g,
                   "chamber_id": None, "colonization_chamber_id": incubator["id"],
                   "sourced_block": sourced, "date": day,
                   "labels": labels, "targets": t}
@@ -557,14 +564,14 @@ def _page(status=200, error=None, active=None, form=None):
             FROM batches b LEFT JOIN chambers c ON c.id = {_mt.location_chamber_sql('b')}
             WHERE b.status IS NULL OR b.status NOT IN ({','.join('?' * len(CLOSED_STATUSES))})
             ORDER BY b.label""", CLOSED_STATUSES).fetchall()
-        next_labels = {code: f"{code}-{next_label(conn, code) + 1:03d}" for code, _, _ in BLOCK_CODES}
+        picker = species_picker.build(conn, BLOCK_CODES)   # B-011
     finally:
         conn.close()
     today = str(date.today())
     colonizing = [{**dict(b), "days_in": _days_between(b["colonization_start_date"]
                                                        or b["inoculation_date"], today)}
                   for b in open_batches if b["status"] == "colonizing"]
-    return render_template("quick_entry.html", codes=BLOCK_CODES, next_labels=next_labels,
+    return render_template("quick_entry.html", picker=picker,
                            incubators=incubators, tents=tents, colonizing=colonizing,
                            open_batches=open_batches,
                            photos_enabled=photo_dir() is not None, error=error,

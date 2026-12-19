@@ -102,17 +102,14 @@ def species_code(species: str) -> str:
 
 
 def next_batch_label(conn, species: str) -> str:
-    """Return the next sequential label for a species, e.g. BO-003."""
-    code = species_code(species)
-    rows = conn.execute(
-        "SELECT label FROM batches WHERE label LIKE ?", (f"{code}-%",)
-    ).fetchall()
-    max_seq = 0
-    for row in rows:
-        parts = row["label"].split("-")
-        if len(parts) == 2 and parts[1].isdigit():
-            max_seq = max(max_seq, int(parts[1]))
-    return f"{code}-{max_seq + 1:03d}"
+    """Return the next sequential label for a species, e.g. BO-003.
+
+    B-011: the code comes from species_picker.code_for, the same resolver quick
+    entry uses, so every path gives a species the same code and one series.
+    """
+    import species_picker  # here, not at the top: species_picker imports this module
+    code = species_picker.code_for(conn, species)
+    return species_picker.next_label(conn, code)
 
 
 def get_all_species(conn) -> list:

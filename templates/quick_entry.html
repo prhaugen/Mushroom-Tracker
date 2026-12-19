@@ -11,7 +11,7 @@
 .q-card[open]>summary::after{content:"\2212"}
 .q-body{padding:0 18px 18px}
 .q-body label{display:block;font-size:14px;color:var(--text-muted);margin:14px 0 6px}
-.q-body select,.q-body input[type=number],.q-body input[type=date],.q-body input[type=text],.q-body textarea{
+.q-body select,.q-body input[type=search],.q-body input[type=number],.q-body input[type=date],.q-body input[type=text],.q-body textarea{
   width:100%;font-size:18px;min-height:52px;padding:10px 12px;border-radius:10px;
   background:var(--surface);color:var(--text);border:1px solid var(--border);font-family:inherit}
 .q-body textarea{min-height:80px}
@@ -44,13 +44,52 @@
     <form class="q-body" method="post" action="{{ url_for('quick.quick_save', action='block') }}">
       <input type="hidden" name="form_token" value="{{ tokens.block }}">
       <label for="q-code">Species</label>
+      {# B-011: Paul's codes first, then every species_db species. The filter box
+         only shows with JavaScript; without it the full select still works. #}
+      <input id="q-filter" type="search" placeholder="Type to filter species…"
+             autocomplete="off" aria-label="Filter species" hidden style="margin-bottom:8px">
       <select id="q-code" name="code" required>
         <option value="">Pick…</option>
-        {% for code, name, _sp in codes %}
-        <option value="{{ code }}" {% if form.get('code') == code %}selected{% endif %}>
-          {{ code }} · {{ name }} (next {{ next_labels[code] }})</option>
+        <optgroup label="Your species">
+        {% for s in picker.yours %}
+        <option value="{{ s.value }}" data-filter="{{ s.filter }}" {% if form.get('code') == s.value %}selected{% endif %}>{{ s.code }} · {{ s.name }} (next {{ s.next }})</option>
         {% endfor %}
+        </optgroup>
+        {% if picker.all %}
+        <optgroup label="All species (pick from Your species when it's one of yours)">
+        {% for s in picker.all %}
+        <option value="{{ s.value }}" data-filter="{{ s.filter }}" {% if form.get('code') == s.value %}selected{% endif %}>{{ s.code }} · {{ s.name }} (next {{ s.next }}){% if s.like %} · like {{ s.like }}{% endif %}</option>
+        {% endfor %}
+        </optgroup>
+        {% endif %}
       </select>
+      {% if picker.all %}<div class="q-hint" id="q-species-count">{{ picker.yours|length }} of yours, then {{ picker.all|length }} more under All species. Pick from Your species when it's one of yours; "like GEN" marks a name close to one of yours.</div>{% endif %}
+      <script>
+      (function () {
+        var box = document.getElementById('q-filter'), sel = document.getElementById('q-code');
+        if (!box || !sel) return;
+        box.hidden = false;
+        var norm = function (t) { return t.toLowerCase().replace(/['\u2019]/g, '').replace(/\s+/g, ' ').trim(); };
+        // Remove and re-add options (hiding <option> does not work on iOS Safari).
+        var groups = [].map.call(sel.querySelectorAll('optgroup'), function (g) {
+          return { g: g, opts: [].slice.call(g.querySelectorAll('option')) };
+        });
+        box.addEventListener('input', function () {
+          var q = norm(box.value), keep = sel.value, hits = [];
+          groups.forEach(function (x) {
+            if (x.g.parentNode) sel.removeChild(x.g);
+            while (x.g.firstChild) x.g.removeChild(x.g.firstChild);
+            x.opts.forEach(function (o) {
+              // Match code and name only (data-filter), not the "(next ...)" text.
+              if (!q || (o.getAttribute('data-filter') || '').indexOf(q) >= 0) { x.g.appendChild(o); hits.push(o); }
+            });
+            if (x.g.firstChild) sel.appendChild(x.g);
+          });
+          sel.value = hits.length === 1 ? hits[0].value : keep;
+          if (sel.selectedIndex < 0) sel.value = '';
+        });
+      })();
+      </script>
 
       <label>Source</label>
       <div class="q-seg">
