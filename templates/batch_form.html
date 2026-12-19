@@ -440,6 +440,15 @@
 
 <script>
 const speciesDefaults = {{ species_defaults | safe }};
+// B-012: keys are species_targets.normalize(name); normalise the same way here
+// (lower case, no ' or \u2019, single spaces) so "Lion's Mane" finds 'lions mane'.
+function normalizeSpecies(name) {
+  return (name || '').toLowerCase().replace(/['\u2019]/g, '').split(/\s+/).filter(Boolean).join(' ');
+}
+function speciesDefaultsFor(name) {
+  const key = normalizeSpecies(name);
+  return Object.prototype.hasOwnProperty.call(speciesDefaults, key) ? speciesDefaults[key] : null;
+}
 
 function updatePctSum() {
   const inputs = document.querySelectorAll('.pct-input');
@@ -623,7 +632,7 @@ function selectChamber(chamberId) {
 // species' numbers behind (they would save as 'manual').
 let autoTargets = null;
 function applySpeciesTargets(species) {
-  const defaults = speciesDefaults[species ? species.toLowerCase() : ''];
+  const defaults = speciesDefaultsFor(species);
   const t = document.getElementById('targetTemp'), h = document.getElementById('targetHum');
   if (!defaults) {
     if (autoTargets) {
@@ -641,8 +650,8 @@ function applySpeciesTargets(species) {
 
 function updateTargetHints() {
   const sel     = document.getElementById('speciesSelect');
-  const species = (sel.value !== '__other__') ? sel.value.toLowerCase() : '';
-  const defaults = species ? speciesDefaults[species] : null;
+  const species = (sel.value !== '__other__') ? sel.value : '';
+  const defaults = speciesDefaultsFor(species);
   const tempHint = document.getElementById('target-temp-hint');
   const humHint  = document.getElementById('target-hum-hint');
 

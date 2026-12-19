@@ -6,6 +6,8 @@ from. It never touches a database itself.
 
 Names are compared normalised on both sides: case-insensitive, apostrophes
 (' and the curly one) removed, runs of spaces collapsed. "Lion's Mane" -> "lions mane".
+normalize() and match_name() are the one species-name matcher for the app (B-012):
+mushroom_app's _lookup_timeline / _lookup_species_defaults use them too.
 
 Species lookup order (first hit wins):
   1. agent_config.SPECIES_TIMELINES, exact name
@@ -79,27 +81,52 @@ def _midpoint(lo, hi):
 
 
 def _word_runs(key):
-    """Consecutive word runs shorter than the full name, longest first."""
+    """Consecutive word runs shorter than the full name, longest first, left to right."""
     words = key.split()
     for length in range(len(words) - 1, 0, -1):
         for start in range(len(words) - length + 1):
             yield " ".join(words[start:start + length])
 
 
-def _lookup(species, tl_index, db_index):
-    """(source, matched name, value, 'exact' | 'word') by the four-step order, or None."""
-    key = normalize(species)
+def match_name(name, *indexes):
+    """The one species-name matcher (B-012), shared by resolve_targets and mushroom_app.
+
+    indexes are mappings keyed by normalised names (use normalized_keys()). The name is
+    normalised, then: exact hit in each index in turn, then word-match (longest run of
+    consecutive words first, left to right) in each index in turn. Returns
+    (index position, matched key, value, 'exact' | 'word'), or None.
+    """
+    key = normalize(name)
     if not key:
         return None
-    if key in tl_index:
-        return "agent_config", key, tl_index[key], "exact"
-    if key in db_index:
-        return "species_db", key, db_index[key], "exact"
-    for index, source in ((tl_index, "agent_config"), (db_index, "species_db")):
+    for pos, index in enumerate(indexes):
+        if key in index:
+            return pos, key, index[key], "exact"
+    for pos, index in enumerate(indexes):
         for run in _word_runs(key):
             if run in index:
-                return source, run, index[run], "word"
+                return pos, run, index[run], "word"
     return None
+
+
+def normalized_keys(mapping):
+    """A copy of mapping keyed by normalize(key); the first key wins on a clash."""
+    out = {}
+    for k, v in mapping.items():
+        out.setdefault(normalize(k), v)
+    return out
+
+
+_SOURCES = ("agent_config", "species_db")
+
+
+def _lookup(species, tl_index, db_index):
+    """(source, matched name, value, 'exact' | 'word') by the four-step order, or None."""
+    hit = match_name(species, tl_index, db_index)
+    if hit is None:
+        return None
+    pos, name, value, match_type = hit
+    return _SOURCES[pos], name, value, match_type
 
 
 def _db_index(rows, cols):

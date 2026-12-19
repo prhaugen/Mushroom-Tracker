@@ -32,8 +32,12 @@ app = Flask(__name__)
 app.secret_key = 'sgfc-mushroom-v2-2026'
 from quick_entry import bp as _quick_bp  # B-005 quick entry
 from species_targets import SPECIES_DB_COLUMNS, resolve_targets  # B-014
+from species_targets import match_name, normalized_keys  # B-012: one species matcher
 app.register_blueprint(_quick_bp)
 
+# B-012: keyed by species_targets.normalize(name), so the batch form's JS (which
+# normalises the same way) and the server agree on "Lion's Mane" -> 'lions mane'.
+_SPECIES_TIMELINES_N = normalized_keys(SPECIES_TIMELINES)
 _SPECIES_DEFAULTS = {
     sp: {
         'temp':        round((v['fruiting_temp_f'][0]      + v['fruiting_temp_f'][1])      / 2, 1),
@@ -45,44 +49,23 @@ _SPECIES_DEFAULTS = {
         'co2_lo':      v['fruiting_co2_ppm'][0],
         'co2_hi':      v['fruiting_co2_ppm'][1],
     }
-    for sp, v in SPECIES_TIMELINES.items()
+    for sp, v in _SPECIES_TIMELINES_N.items()
 }
 
 
 def _lookup_species_defaults(species_name: str | None):
-    """Look up species defaults by name, with a word-match fallback for qualifier
-    prefixes like 'Velvet Pioppino' → 'pioppino' or 'Golden Oyster' → 'golden oyster'."""
-    if not species_name:
-        return None
-    key = species_name.lower()
-    hit = _SPECIES_DEFAULTS.get(key)
-    if hit:
-        return hit
-    words = key.split()
-    for length in range(len(words), 0, -1):
-        for start in range(len(words) - length + 1):
-            candidate = ' '.join(words[start:start + length])
-            if candidate in _SPECIES_DEFAULTS:
-                return _SPECIES_DEFAULTS[candidate]
-    return None
+    """Species defaults by name via species_targets.match_name (B-012): normalised
+    (case, apostrophes, spaces), exact then word-match, e.g. 'Velvet Pioppino' ->
+    'pioppino', "Lion's Mane" -> 'lions mane'. None when nothing matches."""
+    hit = match_name(species_name, _SPECIES_DEFAULTS)
+    return hit[2] if hit else None
 
 
 def _lookup_timeline(species_name: str | None):
-    """Same word-match fallback as _lookup_species_defaults but returns a SPECIES_TIMELINES
+    """Same matcher as _lookup_species_defaults but returns a SPECIES_TIMELINES
     entry, falling back to DEFAULT_TIMELINE rather than None."""
-    if not species_name:
-        return DEFAULT_TIMELINE
-    key = species_name.lower()
-    hit = SPECIES_TIMELINES.get(key)
-    if hit:
-        return hit
-    words = key.split()
-    for length in range(len(words), 0, -1):
-        for start in range(len(words) - length + 1):
-            candidate = ' '.join(words[start:start + length])
-            if candidate in SPECIES_TIMELINES:
-                return SPECIES_TIMELINES[candidate]
-    return DEFAULT_TIMELINE
+    hit = match_name(species_name, _SPECIES_TIMELINES_N)
+    return hit[2] if hit else DEFAULT_TIMELINE
 
 DB_PATH_PROD    = Path(__file__).parent / "mushroom_data.db"
 DB_PATH_SANDBOX = Path(__file__).parent / "mushroom_data_sandbox.db"
