@@ -25,7 +25,8 @@ from mushroom_tracker import (init_db, bio_efficiency,
                                STERIL_METHODS, DESTINATIONS, CHAMBER_TYPES, CUT_TYPES,
                                SPECIES, next_batch_label, get_all_species,
                                get_substrate_other_options, get_spawn_source_options,
-                               active_chambers, default_chamber, is_retired)
+                               active_chambers, default_chamber, is_retired,
+                               fruiting_chambers, location_chamber_sql)
 
 app = Flask(__name__)
 app.secret_key = 'sgfc-mushroom-v2-2026'
@@ -204,9 +205,11 @@ def dashboard():
     latest_env = conn.execute(
         "SELECT * FROM environment_logs WHERE chamber_id=? ORDER BY logged_at DESC LIMIT 1",
         (chamber['id'],)).fetchone()
-    batches = conn.execute("""
+    # B-010: open batches by location, so a colonizing block (chamber_id NULL,
+    # colonization_chamber_id = the incubator) shows under its incubation chamber.
+    batches = conn.execute(f"""
         SELECT * FROM batches
-        WHERE chamber_id=? AND status NOT IN ('done','contaminated','aborted')
+        WHERE {location_chamber_sql('')}=? AND status NOT IN ('done','contaminated','aborted')
         ORDER BY id
     """, (chamber['id'],)).fetchall()
     recent_flushes = conn.execute("""
@@ -305,7 +308,8 @@ def chamber_suggest():
     hum_lo,  hum_hi  = sp_prefs['fruiting_humidity_rh']
 
     conn = get_db()
-    chambers = active_chambers(conn)  # B-009: only suggest chambers that can take new work
+    # B-009: only chambers that can take new work; B-010: and not incubation chambers
+    chambers = fruiting_chambers(conn)
 
     chamber_info = []
     for ch in chambers:
@@ -411,9 +415,11 @@ def chamber_suggest():
 def batches():
     init_db()
     conn = get_db()
-    all_rows = conn.execute("""
+    # B-010: name the chamber the block is in (its incubator while colonizing).
+    all_rows = conn.execute(f"""
         SELECT b.*, c.name chamber_name FROM batches b
-        LEFT JOIN chambers c ON b.chamber_id=c.id ORDER BY b.id
+        LEFT JOIN chambers c ON c.id = COALESCE({location_chamber_sql('b')}, b.colonization_chamber_id)
+        ORDER BY b.id
     """).fetchall()
     conn.close()
     active  = [b for b in all_rows if b['status'] not in ('done','contaminated','aborted')]
@@ -588,13 +594,15 @@ def batch_detail(batch_id):
     ts1 = ce_dt.strftime('%Y-%m-%d %H:%M:%S')
     # Temp + humidity: fetch all chamber rows with shelf info, then split by shelf
     ch_series = []
-    if batch['chamber_id']:
+    # B-010: a block still in incubation has chamber_id NULL; chart its incubator.
+    env_chamber_id = batch['chamber_id'] or batch['colonization_chamber_id']
+    if env_chamber_id:
         all_ch = conn.execute("""
             SELECT logged_at, temp_f, humidity_rh, shelf
             FROM environment_logs
             WHERE chamber_id = ? AND logged_at >= ? AND logged_at <= ?
             ORDER BY logged_at ASC
-        """, (batch['chamber_id'], ts0, ts1)).fetchall()
+        """, (env_chamber_id, ts0, ts1)).fetchall()
 
         # Group by shelf — shelves with data get their own series
         shelf_groups = {}
@@ -697,6 +705,13 @@ def batch_update(batch_id):
         return redirect(url_for('batches'))
     f = request.form
     new_status = f.get('status', batch['status'])
+    # B-010: the stage reflects the location. A block with no fruiting chamber
+    # (still in incubation) reaches colonized and later only through the move.
+    if batch['chamber_id'] is None and new_status in ('colonized', 'pinning', 'fruiting', 'resting'):
+        conn.close()
+        flash(f"{batch['label']} has no fruiting chamber yet (it is in incubation). "
+              "Use Quick entry > Move to fruiting to move it into a tent.", 'error')
+        return redirect(url_for('batch_detail', batch_id=batch_id))
     updates = {'status': new_status}
     today = str(date.today())
     if new_status == 'colonized' and not batch['colonization_end_date']:
@@ -1937,12 +1952,12 @@ def _build_harvest_forecast(conn, chamber_id=None):
 
 
     if chamber_id is not None:
-        batches = conn.execute("""
+        batches = conn.execute(f"""
             SELECT b.*,
                    (SELECT MAX(harvest_date) FROM flushes WHERE batch_id = b.id) AS last_harvest_date
             FROM batches b
             WHERE b.status IN ('colonizing','colonized','pinning','fruiting','resting')
-              AND b.chamber_id = ?
+              AND {location_chamber_sql('b')} = ?
             ORDER BY b.id
         """, (chamber_id,)).fetchall()
     else:
@@ -2799,9 +2814,12 @@ def species_prices():
 def chambers_list():
     conn = get_db()
     chambers = conn.execute("SELECT * FROM chambers ORDER BY id").fetchall()
+    # B-010: open blocks by location (colonizing blocks count in their incubator).
+    loc = location_chamber_sql('')
     batch_counts = {r[0]: r[1] for r in conn.execute(
-        "SELECT chamber_id, COUNT(*) FROM batches WHERE status NOT IN ('retired','done') "
-        "AND chamber_id IS NOT NULL GROUP BY chamber_id"
+        f"SELECT {loc} AS loc, COUNT(*) FROM batches "
+        "WHERE (status IS NULL OR status NOT IN ('done','contaminated','aborted')) "
+        f"AND {loc} IS NOT NULL GROUP BY loc"
     ).fetchall()}
     conn.close()
     # All chambers are listed (history); the template marks retired ones.
@@ -2845,13 +2863,25 @@ def chamber_edit(chamber_id):
             except ValueError:
                 conn.close(); flash('Retired date must be YYYY-MM-DD.', 'error')
                 return redirect(url_for('chamber_edit', chamber_id=chamber_id))
+        if retired_at and not is_retired(chamber):
+            # B-010: refuse retiring a chamber that still holds open blocks (by location).
+            held = [r[0] for r in conn.execute(
+                f"SELECT label FROM batches WHERE {location_chamber_sql('')}=? "
+                "AND (status IS NULL OR status NOT IN ('done','contaminated','aborted')) ORDER BY label",
+                (chamber_id,))]
+            if held:
+                conn.close()
+                flash(f"{chamber['name']} still holds open blocks: {', '.join(held)}. "
+                      "Move or end them before retiring it.", 'error')
+                return redirect(url_for('chamber_edit', chamber_id=chamber_id))
         conn.execute(
             "UPDATE chambers SET name=?,location=?,chamber_type=?,target_temp_f=?,target_humidity_rh=?,notes=?,retired_at=? WHERE id=?",
             (f.get('name') or chamber['name'],
              f.get('location') or None,
              f.get('chamber_type') or None,
              float(f.get('target_temp') or 72),
-             float(f.get('target_humidity') or 90),
+             # B-010: blank humidity = no target (an incubator has none), not 90.
+             float(f['target_humidity']) if (f.get('target_humidity') or '').strip() else None,
              f.get('notes') or None,
              retired_at,
              chamber_id))
@@ -2909,6 +2939,9 @@ def batch_edit(batch_id):
         spawn_source = f.get('spawn_source', '').strip() or None
         if spawn_source:
             conn.execute("INSERT OR IGNORE INTO custom_spawn_source(value) VALUES(?)", (spawn_source,))
+        # B-010: a blank target stays NULL (a block in incubation may have none yet).
+        edit_temp = float(f['target_temp']) if (f.get('target_temp') or '').strip() else None
+        edit_hum = float(f['target_humidity']) if (f.get('target_humidity') or '').strip() else None
         conn.execute("""UPDATE batches SET
             chamber_id=?,label=?,species=?,strain=?,
             colonization_chamber_id=?,
@@ -2923,7 +2956,7 @@ def batch_edit(batch_id):
             (edit_chamber_id,
              f['label'], species, f.get('strain') or None,
              edit_colon_id,
-             float(f.get('target_temp') or 72), float(f.get('target_humidity') or 90),
+             edit_temp, edit_hum,
              float(f['dry_weight_g']) if f.get('dry_weight_g') else None,
              float(f['moisture_pct']) if f.get('moisture_pct') else None,
              float(f.get('straw_pct') or 0), float(f.get('hardwood_pct') or 0),
@@ -2947,7 +2980,7 @@ def batch_edit(batch_id):
              int(f['grain_jar_id']) if f.get('grain_jar_id') else None,
              batch_id))
         # B-008: targets typed on the edit form become 'manual', only when they change.
-        if (round(float(f.get('target_temp') or 72), 2), round(float(f.get('target_humidity') or 90), 2)) != \
+        if tuple(round(v, 2) if v is not None else None for v in (edit_temp, edit_hum)) != \
                 tuple(round(v, 2) if v is not None else None for v in (batch['target_temp_f'], batch['target_humidity_rh'])):
             conn.execute("UPDATE batches SET targets_source='manual' WHERE id=?", (batch_id,))
         conn.commit(); conn.close()

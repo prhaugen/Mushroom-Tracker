@@ -1038,8 +1038,12 @@ def active_chambers(conn, columns="*"):
 
 
 def default_chamber(conn):
-    """First active chamber; falls back to the first chamber of any kind; None if none."""
+    """First active fruiting (non-incubation) chamber (B-010); else the first
+    active chamber; else the first chamber of any kind; None if none."""
     chs = active_chambers(conn)
+    for ch in chs:
+        if not is_incubation(ch):
+            return ch
     if chs:
         return chs[0]
     return conn.execute("SELECT * FROM chambers ORDER BY id LIMIT 1").fetchone()
@@ -1051,6 +1055,36 @@ def is_retired(chamber):
         return bool(chamber["retired_at"])
     except (KeyError, IndexError):
         return False
+
+
+def is_incubation(chamber):
+    """True if a chamber row's chamber_type starts with 'incubation', any case
+    (B-010). Covers 'Incubation' and the 'Incubation Chamber' list entry."""
+    try:
+        ctype = chamber["chamber_type"]
+    except (KeyError, IndexError):
+        return False
+    return bool(ctype) and str(ctype).strip().lower().startswith("incubation")
+
+
+def incubation_chambers(conn):
+    """Active incubation chambers, ordered by id (B-010)."""
+    return [ch for ch in active_chambers(conn) if is_incubation(ch)]
+
+
+def fruiting_chambers(conn):
+    """Active chambers that are not incubation chambers, ordered by id (B-010)."""
+    return [ch for ch in active_chambers(conn) if not is_incubation(ch)]
+
+
+def location_chamber_sql(alias="b"):
+    """SQL for the chamber a batch is physically in (B-010, Paul's rule: the
+    stage reflects the location). A colonizing block is in its colonization
+    chamber when one is set; every other stage (and a colonizing block with no
+    colonization chamber) is in chamber_id."""
+    a = f"{alias}." if alias else ""
+    return (f"(CASE WHEN {a}status='colonizing' AND {a}colonization_chamber_id IS NOT NULL "
+            f"THEN {a}colonization_chamber_id ELSE {a}chamber_id END)")
 
 
 def _primary_chamber(conn):
@@ -1300,7 +1334,8 @@ def cmd_status(args):
         latest = conn.execute("SELECT * FROM environment_logs WHERE chamber_id=? ORDER BY logged_at DESC LIMIT 1",(ch["id"],)).fetchone()
         if latest:
             _info(f"Last env ({_time_ago(latest['logged_at'])}): {latest['temp_f']}F  {latest['humidity_rh']}% RH  phase={latest['phase'] or '?'}")
-        batches = conn.execute("SELECT * FROM batches WHERE chamber_id=? ORDER BY id",(ch["id"],)).fetchall()
+        # B-010: by location, so a colonizing block with chamber_id NULL shows under its incubation chamber.
+        batches = conn.execute(f"SELECT * FROM batches WHERE {location_chamber_sql('')}=? ORDER BY id",(ch["id"],)).fetchall()
         _info(f"\nBatches ({len(batches)}):")
         for b in batches:
             be = bio_efficiency(b["total_yield_g"],b["dry_weight_g"])

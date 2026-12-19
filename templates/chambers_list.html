@@ -37,8 +37,8 @@
             <span style="color:var(--text-muted)">0</span>
           {% endif %}
         </td>
-        <td style="text-align:right;color:var(--text-muted)">{{ ch.target_temp_f }}°F</td>
-        <td style="text-align:right;color:var(--text-muted)">{{ ch.target_humidity_rh }}%</td>
+        <td style="text-align:right;color:var(--text-muted)">{% if ch.target_temp_f is not none %}{{ ch.target_temp_f }}°F{% else %}—{% endif %}</td>
+        <td style="text-align:right;color:var(--text-muted)">{% if ch.target_humidity_rh is not none %}{{ ch.target_humidity_rh }}%{% else %}—{% endif %}</td>
         <td style="text-align:right">
           <a href="{{ url_for('chamber_edit', chamber_id=ch.id) }}" class="btn btn-ghost btn-sm">Edit</a>
         </td>

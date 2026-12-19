@@ -5,7 +5,7 @@
 <div class="page-head-row">
   <div class="page-head">
     <div class="page-title">{{ 'Edit Environment Reading' if editing else 'Log Environment Reading' }}</div>
-    <div class="page-sub">{{ chamber.name }} &nbsp;·&nbsp; Target {{ chamber.target_temp_f|int }}F / {{ chamber.target_humidity_rh|int }}% RH</div>
+    <div class="page-sub">{{ chamber.name }} &nbsp;·&nbsp; Target {% if chamber.target_temp_f is not none %}{{ chamber.target_temp_f|int }}F{% else %}—{% endif %}{% if chamber.target_humidity_rh is not none %} / {{ chamber.target_humidity_rh|int }}% RH{% endif %}</div>
   </div>
   {% if editing %}
   <a href="{{ url_for('env_history') }}" class="btn btn-ghost btn-sm">Back</a>
@@ -50,14 +50,14 @@
         <div class="fg">
           <label>Temperature (F) *</label>
           <input type="number" name="temp_f" id="temp_f" step="0.1"
-                 placeholder="{{ chamber.target_temp_f }}" required oninput="updateFeedback()"
+                 placeholder="{{ chamber.target_temp_f if chamber.target_temp_f is not none else '' }}" required oninput="updateFeedback()"
                  value="{{ '%.1f'|format(log.temp_f) if editing else '' }}">
           <span class="form-hint" id="temp_hint">&nbsp;</span>
         </div>
         <div class="fg">
           <label>Humidity (% RH) *</label>
           <input type="number" name="humidity_rh" id="humidity_rh" step="0.1"
-                 placeholder="{{ chamber.target_humidity_rh }}" required oninput="updateFeedback()"
+                 placeholder="{{ chamber.target_humidity_rh if chamber.target_humidity_rh is not none else '' }}" required oninput="updateFeedback()"
                  value="{{ '%.1f'|format(log.humidity_rh) if editing else '' }}">
           <span class="form-hint" id="hum_hint">&nbsp;</span>
         </div>
@@ -111,28 +111,31 @@
 </div>
 
 <script>
-const TGT_TEMP = {{ chamber.target_temp_f }};
-const TGT_HUM  = {{ chamber.target_humidity_rh }};
+// B-010: null when the chamber has no target (an incubator has no humidity target).
+const TGT_TEMP = {{ chamber.target_temp_f|tojson }};
+const TGT_HUM  = {{ chamber.target_humidity_rh|tojson }};
 function updateFeedback() {
   const t = parseFloat(document.getElementById('temp_f').value);
   const h = parseFloat(document.getElementById('humidity_rh').value);
   const tHint = document.getElementById('temp_hint');
   const hHint = document.getElementById('hum_hint');
   const preview = document.getElementById('reading-preview');
-  if (!isNaN(t)) {
+  if (!isNaN(t) && TGT_TEMP === null) { tHint.textContent='No target'; tHint.className='form-hint'; }
+  else if (!isNaN(t)) {
     const d = Math.abs(t - TGT_TEMP);
     if (d<=2) { tHint.textContent='Perfect range'; tHint.className='form-hint ok'; }
     else if (d<=4) { tHint.textContent='Slightly off target'; tHint.className='form-hint warn'; }
     else { tHint.textContent='Far from target'; tHint.className='form-hint err'; }
   }
-  if (!isNaN(h)) {
+  if (!isNaN(h) && TGT_HUM === null) { hHint.textContent='No target'; hHint.className='form-hint'; }
+  else if (!isNaN(h)) {
     if (h>=85) { hHint.textContent='Excellent'; hHint.className='form-hint ok'; }
     else if (h>=75) { hHint.textContent='Acceptable — consider misting'; hHint.className='form-hint warn'; }
     else { hHint.textContent='Too low — mist now!'; hHint.className='form-hint err'; }
   }
   if (!isNaN(t) && !isNaN(h)) {
     preview.style.display = 'block';
-    const tok = Math.abs(t-TGT_TEMP)<=3, hok = h>=80;
+    const tok = TGT_TEMP === null || Math.abs(t-TGT_TEMP)<=3, hok = TGT_HUM === null || h>=80;
     document.getElementById('prev-temp').textContent = t.toFixed(1)+'F';
     document.getElementById('prev-temp').style.color = tok ? 'var(--green)' : 'var(--amber)';
     document.getElementById('prev-hum').textContent  = h.toFixed(0)+'% RH';

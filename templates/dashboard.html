@@ -4,7 +4,7 @@
 <div class="page-head-row">
   <div class="page-head">
     <div class="page-title">{{ chamber.name }}{% if chamber.retired_at %} <span style="font-size:13px;color:var(--text-muted)">retired {{ chamber.retired_at }}</span>{% endif %}</div>
-    <div class="page-sub">{{ chamber.location }} &nbsp;·&nbsp; Target {{ chamber.target_temp_f|int }}F / {{ chamber.target_humidity_rh|int }}% RH</div>
+    <div class="page-sub">{{ chamber.location }} &nbsp;·&nbsp; Target {% if chamber.target_temp_f is not none %}{{ chamber.target_temp_f|int }}F{% else %}—{% endif %}{% if chamber.target_humidity_rh is not none %} / {{ chamber.target_humidity_rh|int }}% RH{% endif %}</div>
   </div>
   <div class="gap-row">
     <a href="{{ url_for('batch_add') }}" class="btn btn-secondary btn-sm">+ Add Batch</a>
@@ -49,8 +49,9 @@
 <!-- Environment strip -->
 <div class="card mb-16">
   {% if latest_env %}
-  {% set temp_ok = (latest_env.temp_f - chamber.target_temp_f)|abs <= 3 %}
-  {% set hum_ok = latest_env.humidity_rh >= 80 %}
+  {# B-010: an incubation chamber may have no temp or humidity target #}
+  {% set temp_ok = chamber.target_temp_f is none or latest_env.temp_f is none or (latest_env.temp_f - chamber.target_temp_f)|abs <= 3 %}
+  {% set hum_ok = chamber.target_humidity_rh is none or (latest_env.humidity_rh is not none and latest_env.humidity_rh >= 80) %}
   <div class="env-strip">
     <div class="env-gauges">
       <div class="env-val-card {{ 'env-ok' if temp_ok else 'env-warn' }}">
@@ -61,7 +62,7 @@
       <div class="env-val-card {{ 'env-ok' if hum_ok else 'env-bad' }}">
         <div class="env-big">{{ "%.0f"|format(latest_env.humidity_rh) }}<span class="env-unit">%</span></div>
         <div class="env-lbl">Humidity RH</div>
-        <div class="env-status">{{ "In range" if hum_ok else "Too low!" }}</div>
+        <div class="env-status">{{ "No target" if chamber.target_humidity_rh is none else ("In range" if hum_ok else "Too low!") }}</div>
       </div>
     </div>
     <div class="env-strip-meta">

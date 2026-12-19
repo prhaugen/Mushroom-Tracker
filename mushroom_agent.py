@@ -69,14 +69,19 @@ spawn type, or spawn lot — these fields are not applicable and their absence i
 expected. Focus monitoring for sourced blocks on lifecycle timing, environmental \
 conditions, and flush performance only. \
 For any batch (sourced or not), use the "in_chamber" field to determine whether \
-the block is currently in the fruiting chamber (derived from fruiting_start_date). \
-If in_chamber is true, apply fruiting environment standards even if status is still \
-"colonized". If in_chamber is false and status is "colonized", the block is \
-intentionally being held outside the chamber — either in cold shock or pre-chamber \
-staging. This is NORMAL and EXPECTED grower workflow. Do NOT flag it for missing \
-fruiting-chamber readings, do NOT prompt the grower to confirm placement or update \
-the record, and do NOT evaluate it against fruiting guardrails. The grower will \
-set fruiting_start_date when the block enters the chamber. \
+the block is currently in the fruiting chamber. It is derived from status, because \
+the grower's rule is that a block's stage reflects its location: "colonizing" means \
+the block is in the incubation room (in_chamber false, chamber_id may be empty and \
+chamber_name is the incubation chamber); "colonized", "pinning", "fruiting" and \
+"resting" mean it is in its fruiting chamber (in_chamber true). If in_chamber is \
+true, apply fruiting environment standards even if status is still "colonized". \
+A colonizing block in incubation is NORMAL: do NOT flag it for missing \
+fruiting-chamber readings or a missing fruiting chamber, do NOT prompt the grower \
+to confirm placement, and do NOT evaluate it against fruiting guardrails. The \
+grower records the move to the fruiting chamber as one action, which sets status \
+"colonized", chamber_id and fruiting_start_date together. A block listed in \
+cold_shocks without an end date is temporarily out of the chamber; that is \
+expected too. \
 Additionally, if the batch has "sourced_block": true AND in_chamber is false, \
 do NOT raise colonization-temperature concerns — the block is already commercially \
 colonized, so colonization conditions are irrelevant. The only temperature planning \
@@ -232,11 +237,20 @@ def _days_between(d1_str, d2_str=None):
         return None
 
 
+IN_FRUITING_CHAMBER_STATUSES = ('colonized', 'pinning', 'fruiting', 'resting')
+
+
+def _in_fruiting_chamber(status) -> bool:
+    """B-010, Paul's rule: the stage reflects the location. Colonizing = incubation
+    room; colonized and later (not an end state) = fruiting chamber."""
+    return (status or '') in IN_FRUITING_CHAMBER_STATUSES
+
+
 def _batch_guardrails(status: str, species_key: str, in_chamber: bool = False):
     """
     Return (temp_range, hum_range, co2_range, min_hours) for one batch.
     Uses the batch's actual lifecycle status and overlays species-specific targets.
-    If in_chamber=True (fruiting_start_date is set) and status is still colonized,
+    If in_chamber=True (status colonized or later, B-010) and status is still colonized,
     fruiting guardrails are used — the block is in the chamber regardless of status label.
     """
     effective_status = status
@@ -264,10 +278,13 @@ def _batch_guardrails(status: str, species_key: str, in_chamber: bool = False):
 # ── Data collection ───────────────────────────────────────────────────────────
 
 def _get_active_batches(conn) -> list:
-    rows = conn.execute("""
-        SELECT b.*, c.name AS chamber_name, c.chamber_type
+    # B-010: chamber_name / location_chamber_id are where the block is now (its
+    # incubator while colonizing, chamber_id may be NULL until the move).
+    loc = _mt.location_chamber_sql("b")
+    rows = conn.execute(f"""
+        SELECT b.*, {loc} AS location_chamber_id, c.name AS chamber_name, c.chamber_type
         FROM batches b
-        LEFT JOIN chambers c ON b.chamber_id = c.id
+        LEFT JOIN chambers c ON c.id = {loc}
         WHERE b.status NOT IN ('done', 'contaminated', 'aborted')
         ORDER BY b.id
     """).fetchall()
@@ -278,7 +295,7 @@ def _get_active_batches(conn) -> list:
         b['days_since_inoculation'] = _days_between(b.get('inoculation_date'))
 
         b['sourced_block'] = bool(b.get('sourced_block'))
-        b['in_chamber']    = bool(b.get('fruiting_start_date'))
+        b['in_chamber']    = _in_fruiting_chamber(b.get('status'))  # B-010: from status, not fruiting_start_date
 
         status = b.get('status', '')
         if status == 'colonizing':
@@ -756,11 +773,11 @@ def get_snapshot(conn) -> dict:
 
     batch_info_map = {
         b['id']: {
-            'chamber_id':        b.get('chamber_id'),
+            'chamber_id':        b.get('location_chamber_id'),  # B-010: env of where it is now
             'status':            b.get('status', 'fruiting'),
             'species':           b.get('species', ''),
             'sourced_block':     bool(b.get('sourced_block')),
-            'in_chamber':        bool(b.get('fruiting_start_date')),
+            'in_chamber':        _in_fruiting_chamber(b.get('status')),  # B-010
         }
         for b in active_batches
     }

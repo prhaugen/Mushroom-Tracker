@@ -27,7 +27,12 @@ TODAY = str(date.today())
 COUNT_TABLES = ("batches", "flushes", "batch_notes", "entry_log")
 
 
+INCUBATOR_ID = 9   # made-up incubation chamber added when WITH_INCUBATOR is set
+
+
 class QuickEntryBase(unittest.TestCase):
+    WITH_INCUBATOR = False   # B-010: new blocks need an active incubation chamber
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = Path(self.tmp.name) / "quick_test.db"
@@ -48,6 +53,9 @@ class QuickEntryBase(unittest.TestCase):
 
         conn = sqlite3.connect(self.db)
         conn.execute("INSERT INTO chambers (id, name) VALUES (1, 'Test Tent A'), (2, 'Test Tent B')")
+        if self.WITH_INCUBATOR:
+            conn.execute("INSERT INTO chambers (id, name, chamber_type, target_temp_f, target_humidity_rh) "
+                         "VALUES (?, 'Test Incubator', 'Incubation', 72, NULL)", (INCUBATOR_ID,))
         conn.commit()
         conn.close()
         mushroom_app.app.config["TESTING"] = True
@@ -132,6 +140,7 @@ class TestSchema(QuickEntryBase):
 
 
 class TestPages(QuickEntryBase):
+    WITH_INCUBATOR = True
     def test_quick_page_lists_codes_chambers_and_open_batches(self):
         self.add_batch("KO-001", "King Oyster", "fruiting")
         self.add_batch("KO-002", "King Oyster", "done")
@@ -159,6 +168,7 @@ class TestPages(QuickEntryBase):
 
 
 class TestNewBlock(QuickEntryBase):
+    WITH_INCUBATOR = True
     def test_autonumber_single_then_count_of_three(self):
         for n in range(1, 6):
             self.add_batch(f"KO-{n:03d}", "King Oyster")
@@ -169,14 +179,15 @@ class TestNewBlock(QuickEntryBase):
         r = self.post("block", {"code": "KO", "sourcing": "own", "wet_weight_g": "1200",
                                 "chamber_id": "1", "count": "3", "date": "2026-01-05"})
         self.assertEqual(r.status_code, 302)
-        rows = query(self.db, "SELECT label, species, sourced_block, chamber_id, inoculation_date, "
-                              "colonization_start_date, status, target_temp_f, target_humidity_rh "
+        rows = query(self.db, "SELECT label, species, sourced_block, chamber_id, colonization_chamber_id, "
+                              "inoculation_date, colonization_start_date, status, target_temp_f, target_humidity_rh "
                               "FROM batches WHERE label IN ('KO-006','KO-007','KO-008','KO-009') ORDER BY label")
+        # B-010: chamber_id from the form is ignored; blocks go to the incubator.
         self.assertEqual(rows, [
-            ("KO-006", "King Oyster", 1, 2, TODAY, TODAY, "colonizing", 60.0, 90.0),
-            ("KO-007", "King Oyster", 0, 1, "2026-01-05", "2026-01-05", "colonizing", 60.0, 90.0),
-            ("KO-008", "King Oyster", 0, 1, "2026-01-05", "2026-01-05", "colonizing", 60.0, 90.0),
-            ("KO-009", "King Oyster", 0, 1, "2026-01-05", "2026-01-05", "colonizing", 60.0, 90.0),
+            ("KO-006", "King Oyster", 1, None, 9, TODAY, TODAY, "colonizing", 60.0, 90.0),
+            ("KO-007", "King Oyster", 0, None, 9, "2026-01-05", "2026-01-05", "colonizing", 60.0, 90.0),
+            ("KO-008", "King Oyster", 0, None, 9, "2026-01-05", "2026-01-05", "colonizing", 60.0, 90.0),
+            ("KO-009", "King Oyster", 0, None, 9, "2026-01-05", "2026-01-05", "colonizing", 60.0, 90.0),
         ])
         log = self.log_rows()
         self.assertEqual(len(log), 2)                 # one row per save, not per block
@@ -254,6 +265,7 @@ class TestBlockEnded(QuickEntryBase):
 
 
 class TestValidation(QuickEntryBase):
+    WITH_INCUBATOR = True
     def assert_rejected(self, action, data, **kw):
         before = self.counts()
         snapshot = query(self.db, "SELECT * FROM batches ORDER BY id")
@@ -268,7 +280,7 @@ class TestValidation(QuickEntryBase):
         ok = {"code": "BO", "sourcing": "own", "wet_weight_g": "1400", "chamber_id": "1", "count": "1"}
         for bad in ({"wet_weight_g": "0"}, {"wet_weight_g": "-5"}, {"wet_weight_g": "20001"},
                     {"wet_weight_g": "abc"}, {"wet_weight_g": "nan"}, {"code": "XX"},
-                    {"chamber_id": "99"}, {"sourcing": ""}, {"count": "0"}, {"count": "500"},
+                    {"sourcing": ""}, {"count": "0"}, {"count": "500"},
                     {"date": "18/12/2026"}):
             self.assert_rejected("block", {**ok, **bad})
 
@@ -372,6 +384,7 @@ class TestPhoto(QuickEntryBase):
 
 
 class TestFormToken(QuickEntryBase):
+    WITH_INCUBATOR = True
     BLOCK = {"code": "BO", "sourcing": "own", "wet_weight_g": "1400", "chamber_id": "1", "count": "2"}
 
     def test_same_token_twice_saves_once(self):

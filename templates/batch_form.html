@@ -94,6 +94,10 @@
         <div class="fg">
           <label>Fruiting Chamber</label>
           <select name="chamber_id" id="chamberSelect" onchange="clearRecCard()">
+            {# B-010: a block still in incubation has no fruiting chamber; keep it that way unless one is picked. #}
+            {% if editing and batch.chamber_id is none %}
+            <option value="" selected>— none yet (in incubation) —</option>
+            {% endif %}
             {% for ch in all_chambers %}
             <option value="{{ ch.id }}"
               {{ 'selected' if (editing and batch.chamber_id == ch.id) or (not editing and ch.id == chamber.id) }}>
@@ -122,7 +126,8 @@
         </div>
         {% elif editing %}
         {# B-009: one chamber on the list: keep the batch where it is. #}
-        <input type="hidden" name="chamber_id" value="{{ batch.chamber_id or chamber.id }}">
+        {# B-010: post the real chamber_id, empty for a block still in incubation. #}
+        <input type="hidden" name="chamber_id" value="{{ batch.chamber_id if batch.chamber_id is not none else '' }}">
         <input type="hidden" name="colonization_chamber_id" value="{{ batch.colonization_chamber_id or '' }}">
         {% else %}
         <input type="hidden" name="chamber_id" value="{{ chamber.id }}">
@@ -153,14 +158,14 @@
           <label>Target Temperature (F)</label>
           <input type="number" name="target_temp" id="targetTemp" step="0.5"
                  oninput="updateTargetHints()"
-                 value="{{ batch.target_temp_f if editing else chamber.target_temp_f }}">
+                 value="{{ ((batch.target_temp_f if batch.target_temp_f is not none else '') if editing else chamber.target_temp_f) }}">
           <span class="form-hint" id="target-temp-hint">Ideal fruiting temp for this species</span>
         </div>
         <div class="fg">
           <label>Target Humidity (% RH)</label>
           <input type="number" name="target_humidity" id="targetHum" step="0.5" min="50" max="100"
                  oninput="updateTargetHints()"
-                 value="{{ batch.target_humidity_rh if editing else chamber.target_humidity_rh }}">
+                 value="{{ ((batch.target_humidity_rh if batch.target_humidity_rh is not none else '') if editing else (chamber.target_humidity_rh if chamber.target_humidity_rh is not none else '')) }}">
           <span class="form-hint" id="target-hum-hint">Ideal RH for this species</span>
         </div>
         {% if not editing %}

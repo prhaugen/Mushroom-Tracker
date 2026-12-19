@@ -29,6 +29,10 @@
         <label>Chamber Type</label>
         <select name="chamber_type">
           <option value="">— select type —</option>
+          {# B-010: keep a type that is not on the list (e.g. 'Incubation') so saving does not blank it #}
+          {% if chamber and chamber.chamber_type and chamber.chamber_type not in chamber_types %}
+          <option value="{{ chamber.chamber_type }}" selected>{{ chamber.chamber_type }}</option>
+          {% endif %}
           {% for ct in chamber_types %}
           <option value="{{ ct }}" {{ 'selected' if chamber and chamber.chamber_type == ct }}>{{ ct }}</option>
           {% endfor %}
@@ -43,7 +47,7 @@
       <div class="fg">
         <label>Default Target Humidity (% RH)</label>
         <input type="number" name="target_humidity" step="0.5"
-               value="{{ chamber.target_humidity_rh if chamber else 90 }}">
+               value="{{ (chamber.target_humidity_rh if chamber.target_humidity_rh is not none else '') if chamber else 90 }}">
         <span class="form-hint">Pre-fills new batches — override per batch</span>
       </div>
       <div class="fg full">

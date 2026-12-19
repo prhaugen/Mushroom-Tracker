@@ -142,30 +142,34 @@ class TestDashboard(QuickEntryBase):
 
 
 class TestQuickEntryRetired(QuickEntryBase):
-    def block(self, chamber_id):
-        return self.post("block", {"code": "BO", "sourcing": "own", "wet_weight_g": "1300",
-                                   "chamber_id": str(chamber_id), "count": "1"})
+    # B-010: new blocks have no fruiting-chamber picker; the retired checks now
+    # apply to the incubation chamber (new block) and the move-to-fruiting picker.
+    WITH_INCUBATOR = True
 
-    def test_rejects_retired_chamber_and_writes_nothing(self):
-        retire(self.db, 1)
+    def block(self):
+        return self.post("block", {"code": "BO", "sourcing": "own", "wet_weight_g": "1300", "count": "1"})
+
+    def test_retired_incubator_is_not_used_and_writes_nothing(self):
+        retire(self.db, 9)
         before = self.counts()
-        r = self.block(1)
+        r = self.block()
         self.assertEqual(r.status_code, 400)
-        self.assertIn("retired", r.get_data(as_text=True))
+        self.assertIn("No incubation chamber", r.get_data(as_text=True))
         self.assertEqual(self.counts(), before)
 
-    def test_active_chamber_still_accepted(self):
+    def test_active_incubator_still_accepted(self):
         retire(self.db, 1)
-        r = self.block(2)
+        r = self.block()
         self.assertEqual(r.status_code, 302)
-        self.assertEqual(query(self.db, "SELECT chamber_id FROM batches")[0][0], 2)
+        self.assertEqual(query(self.db, "SELECT chamber_id, colonization_chamber_id FROM batches")[0], (None, 9))
 
     def test_page_lists_only_active_chambers(self):
         retire(self.db, 1)
         html = self.client.get("/quick").get_data(as_text=True)
-        select = re.search(r'<select id="q-chamber".*?</select>', html, re.S)[0]
+        select = re.search(r'<select id="q-mchamber".*?</select>', html, re.S)[0]
         self.assertNotIn("Test Tent A", select)
         self.assertIn("Test Tent B", select)
+        self.assertNotIn("Test Incubator", select)
 
 
 class TestBatchFormAndChamberEdit(QuickEntryBase):

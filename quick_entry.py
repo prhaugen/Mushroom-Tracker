@@ -1,5 +1,6 @@
-"""Quick entry (backlog B-005): one phone screen for the three things logged
-most often in the grow room: new block, harvest, block ended.
+"""Quick entry (backlog B-005): one phone screen for the things logged most
+often in the grow room: new block, move to fruiting (B-010), harvest, block
+ended.
 
 Every save writes the data rows and one entry_log row in a single BEGIN
 IMMEDIATE transaction, so the weekly review sees exactly what each tap wrote.
@@ -10,9 +11,21 @@ HMAC-bound to a random per-session value, so it also guards against CSRF.
 How it differs from the existing routes:
 - New block mirrors /batch/add with an otherwise empty form (status
   colonizing, inoculation and colonization start = date), and also writes
-  batches.wet_weight_g plus a batch note with the wet weight. Targets come
-  from species_targets.resolve_targets (B-008): species, else chamber, else
-  72 F / 90 %, with targets_source and colonization_target_temp_f.
+  batches.wet_weight_g plus a batch note with the wet weight.
+  B-010 (Paul's rule: the stage reflects the location): a new block goes to
+  the incubation room, so chamber_id is NULL and colonization_chamber_id is
+  the active chamber whose chamber_type starts with "incubation" (picked when
+  there are several; refused when there is none). colonization_target_temp_f
+  comes from the species (B-008). Fruiting targets are set species-first only:
+  a species match stores them with targets_source 'species'; otherwise they
+  stay NULL (targets_source NULL) until the move, because the tent is not
+  known yet and a chamber or default fallback would not be honest.
+- Move to fruiting (B-010) is one transaction: chamber_id = the tent, status
+  'colonized', colonization_end_date = fruiting_start_date = the move date,
+  fruiting targets re-resolved by resolve_targets(species, tent, species_db)
+  (species, else tent, else 72 F / 90 %) with targets_source updated, except
+  when targets_source is 'manual': Paul's own targets are kept. Only an
+  open 'colonizing' block can move, only into an active non-incubation chamber.
 - Harvest differs from /batch/<id>/flush/add: the flush number is always
   total_flushes + 1 (not typed), pinning_date comes from
   batches.pinning_started_at and may be NULL, no quality rating or notes.
@@ -268,6 +281,28 @@ def save_photo_capped(stream, path, limit=MAX_PHOTO_BYTES, chunk=64 * 1024):
 
 # ── Writers (each one transaction, one entry_log row) ─────────────────────────
 
+def pick_incubation_chamber(conn, raw_id):
+    """The incubation chamber a new block goes to (B-010).
+
+    One active incubation chamber: used silently. Several: raw_id must be one
+    of them. None: EntryError telling Paul to add one.
+    """
+    inc = _mt.incubation_chambers(conn)
+    if not inc:
+        raise EntryError("No incubation chamber. Add one under Chambers with type "
+                         "Incubation (or clear its Retired date), then log the block.")
+    if len(inc) == 1:
+        return inc[0]
+    try:
+        wanted = int(raw_id or 0)
+    except (TypeError, ValueError):
+        wanted = 0
+    for ch in inc:
+        if ch["id"] == wanted:
+            return ch
+    raise EntryError("Pick the incubation chamber.")
+
+
 def add_blocks(conn, form):
     code = (form.get("code") or "").strip().upper()
     if code not in CODE_TO_SPECIES:
@@ -280,15 +315,7 @@ def add_blocks(conn, form):
         raise EntryError("Count must be a whole number.")
     if not 1 <= count <= MAX_COUNT:
         raise EntryError(f"Count must be 1 to {MAX_COUNT}.")
-    try:
-        chamber_id = int(form.get("chamber_id") or 0)
-    except ValueError:
-        chamber_id = 0
-    chamber = conn.execute("SELECT * FROM chambers WHERE id=?", (chamber_id,)).fetchone()
-    if not chamber:
-        raise EntryError("Pick a tent / chamber.")
-    if _mt.is_retired(chamber):  # B-009
-        raise EntryError(f"{chamber['name']} is retired; pick an active tent / chamber.")
+    incubator = pick_incubation_chamber(conn, form.get("colonization_chamber_id"))  # B-010
     sourcing = form.get("sourcing")
     if sourcing not in ("own", "bought"):
         raise EntryError("Pick own or bought.")
@@ -297,20 +324,23 @@ def add_blocks(conn, form):
     token = _form_token(form)
 
     def work(c):
-        sp_rows = c.execute(f"SELECT {', '.join(SPECIES_DB_COLUMNS)} FROM species_db ORDER BY id").fetchall()
-        t = resolve_targets(species, chamber, sp_rows)
+        t = resolve_targets(species, None, _species_rows(c))
+        if t["targets_source"] != "species":
+            # B-010: no tent yet, so no chamber/default fallback: set at the move.
+            t.update(target_temp_f=None, target_humidity_rh=None, targets_source=None)
         start = next_label(c, code)
         labels, batch_ids, note_ids = [], [], []
         for i in range(1, count + 1):
             label = f"{code}-{start + i:03d}"
-            # Same columns as /batch/add with an otherwise empty form; targets per B-008.
+            # Same columns as /batch/add with an otherwise empty form; targets per
+            # B-008; in the incubator with no fruiting chamber yet (B-010).
             cur = c.execute("""INSERT INTO batches
-                (chamber_id, label, species, target_temp_f, target_humidity_rh,
+                (chamber_id, colonization_chamber_id, label, species, target_temp_f, target_humidity_rh,
                  colonization_target_temp_f, targets_source,
                  straw_pct, hardwood_pct, bran_pct, gypsum_pct, coco_pct,
                  inoculation_date, colonization_start_date, sourced_block, status, wet_weight_g)
-                VALUES (?,?,?,?,?,?,?,0,0,0,0,0,?,?,?,'colonizing',?)""",
-                (chamber_id, label, species, t["target_temp_f"], t["target_humidity_rh"],
+                VALUES (NULL,?,?,?,?,?,?,?,0,0,0,0,0,?,?,?,'colonizing',?)""",
+                (incubator["id"], label, species, t["target_temp_f"], t["target_humidity_rh"],
                  t["colonization_target_temp_f"], t["targets_source"],
                  day, day, sourced, wet_g))
             bid = cur.lastrowid
@@ -319,14 +349,19 @@ def add_blocks(conn, form):
                              (bid, f"Wet weight at logging: {wet_g:g} g (quick entry)"))
             labels.append(label); batch_ids.append(bid); note_ids.append(ncur.lastrowid)
         values = {"code": code, "species": species, "count": count, "wet_weight_g": wet_g,
-                  "chamber_id": chamber_id, "sourced_block": sourced, "date": day,
+                  "chamber_id": None, "colonization_chamber_id": incubator["id"],
+                  "sourced_block": sourced, "date": day,
                   "labels": labels, "targets": t}
         label_text = labels[0] if count == 1 else f"{labels[0]}..{labels[-1]}"
         log_id = _log_entry(c, "new_block", label_text, values,
                             {"batches": batch_ids, "batch_notes": note_ids}, token)
-        return f"Added {', '.join(labels)}. {targets_text(t)}", log_id
+        return f"Added {', '.join(labels)} to {incubator['name']}. {targets_text(t)}", log_id
 
     return _run_tx(conn, work)
+
+
+def _species_rows(c):
+    return c.execute(f"SELECT {', '.join(SPECIES_DB_COLUMNS)} FROM species_db ORDER BY id").fetchall()
 
 
 def targets_text(t):
@@ -336,11 +371,91 @@ def targets_text(t):
         notes.append(f"matched '{t['species_match']}'")
     if t["species_range_too_wide"]:
         notes.append("species range too wide")
-    text = (f"Targets {t['target_temp_f']:g} F / {t['target_humidity_rh']:g} % RH "
-            f"({t['targets_source']}" + (": " + "; ".join(notes) if notes else "") + ")")
+    note = ": " + "; ".join(notes) if notes else ""
+    if t["target_temp_f"] is None:
+        why = "species range too wide" if t["species_range_too_wide"] else "no species match"
+        text = f"Fruiting targets set at the move to fruiting ({why})"
+    else:
+        text = (f"Targets {t['target_temp_f']:g} F / {t['target_humidity_rh']:g} % RH "
+                f"({t['targets_source']}{note})")
     if t["colonization_target_temp_f"] is not None:
         text += f", colonizing {t['colonization_target_temp_f']:g} F"
     return text
+
+
+def _days_between(start, end):
+    try:
+        return (date.fromisoformat(end[:10]) - date.fromisoformat(start[:10])).days
+    except (TypeError, ValueError):
+        return None
+
+
+def move_to_fruiting(conn, form):
+    """B-010: a colonizing block leaves the incubator for a fruiting chamber."""
+    token = _form_token(form)
+    # A resubmitted move would otherwise fail the 'colonizing' check below;
+    # name it as the double submit it is.
+    if conn.execute("SELECT 1 FROM entry_log WHERE form_token=?", (token,)).fetchone():
+        raise AlreadySaved("Already saved: this form was sent before.")
+    batch = _open_batch(conn, form.get("batch_id"))
+    if batch["status"] != "colonizing":
+        raise EntryError(f"{batch['label']} is {batch['status'] or 'no status'}, not colonizing; "
+                         "only colonizing blocks can move to fruiting.")
+    try:
+        chamber_id = int(form.get("chamber_id") or 0)
+    except ValueError:
+        chamber_id = 0
+    tent = conn.execute("SELECT * FROM chambers WHERE id=?", (chamber_id,)).fetchone()
+    if not tent:
+        raise EntryError("Pick a fruiting chamber.")
+    if _mt.is_retired(tent):
+        raise EntryError(f"{tent['name']} is retired; pick an active fruiting chamber.")
+    if _mt.is_incubation(tent):
+        raise EntryError(f"{tent['name']} is an incubation chamber; pick a fruiting chamber.")
+    day = _date(form.get("date"))
+    block_in = batch["colonization_start_date"] or batch["inoculation_date"]
+    col_days = _days_between(block_in, day)
+    if col_days is not None and col_days < 0:
+        raise EntryError(f"Move date {day} is before {batch['label']} went in ({block_in[:10]}).")
+
+    def work(c):
+        b = _still_open(c, batch["id"])
+        if b["status"] != "colonizing":
+            raise EntryError(f"{b['label']} is no longer colonizing; nothing saved.")
+        if b["targets_source"] == "manual":
+            # Paul typed these targets himself: keep them.
+            t = {"target_temp_f": b["target_temp_f"], "target_humidity_rh": b["target_humidity_rh"],
+                 "targets_source": "manual", "kept_manual": True}
+        else:
+            t = resolve_targets(b["species"], tent, _species_rows(c))
+        c.execute("""UPDATE batches SET chamber_id=?, status='colonized',
+                     colonization_end_date=?, fruiting_start_date=?,
+                     target_temp_f=?, target_humidity_rh=?, targets_source=?
+                     WHERE id=?""",
+                  (tent["id"], day, day, t["target_temp_f"], t["target_humidity_rh"],
+                   t["targets_source"], b["id"]))
+        values = {"batch_id": b["id"], "previous_status": b["status"], "status": "colonized",
+                  "previous_chamber_id": b["chamber_id"],
+                  "colonization_chamber_id": b["colonization_chamber_id"],
+                  "chamber_id": tent["id"], "date": day,
+                  "colonization_end_date": day, "fruiting_start_date": day,
+                  "previous_targets": {"target_temp_f": b["target_temp_f"],
+                                       "target_humidity_rh": b["target_humidity_rh"],
+                                       "targets_source": b["targets_source"]},
+                  "targets": t, "colonization_days": col_days}
+        log_id = _log_entry(c, "move_to_fruiting", b["label"], values,
+                            {"batches": [b["id"]]}, token)
+        days_text = f" after {col_days} days colonizing" if col_days is not None else ""
+        if t.get("kept_manual"):
+            tt = " / ".join(x for x in (
+                f"{t['target_temp_f']:g} F" if t["target_temp_f"] is not None else "",
+                f"{t['target_humidity_rh']:g} % RH" if t["target_humidity_rh"] is not None else "") if x)
+            ttext = f"Kept your manual targets ({tt or 'none set'})"
+        else:
+            ttext = targets_text(t)
+        return f"{b['label']} moved to {tent['name']} on {day}{days_text}. {ttext}", log_id
+
+    return _run_tx(conn, work)
 
 
 def log_harvest(conn, form):
@@ -432,21 +547,30 @@ def end_block(conn, form, photo=None):
 def _page(status=200, error=None, active=None, form=None):
     conn = _connect()
     try:
-        chambers = _mt.active_chambers(conn, "id, name")  # B-009: no retired chambers
+        # B-009: no retired chambers. B-010: incubators for new blocks, the rest for moves.
+        incubators = _mt.incubation_chambers(conn)
+        tents = _mt.fruiting_chambers(conn)
+        # B-010: chamber_name is where the block is now (its incubator while colonizing).
         open_batches = conn.execute(f"""
-            SELECT b.id, b.label, b.species, b.status, b.total_flushes, c.name AS chamber_name
-            FROM batches b LEFT JOIN chambers c ON b.chamber_id=c.id
+            SELECT b.id, b.label, b.species, b.status, b.total_flushes,
+                   b.colonization_start_date, b.inoculation_date, c.name AS chamber_name
+            FROM batches b LEFT JOIN chambers c ON c.id = {_mt.location_chamber_sql('b')}
             WHERE b.status IS NULL OR b.status NOT IN ({','.join('?' * len(CLOSED_STATUSES))})
             ORDER BY b.label""", CLOSED_STATUSES).fetchall()
         next_labels = {code: f"{code}-{next_label(conn, code) + 1:03d}" for code, _, _ in BLOCK_CODES}
     finally:
         conn.close()
+    today = str(date.today())
+    colonizing = [{**dict(b), "days_in": _days_between(b["colonization_start_date"]
+                                                       or b["inoculation_date"], today)}
+                  for b in open_batches if b["status"] == "colonizing"]
     return render_template("quick_entry.html", codes=BLOCK_CODES, next_labels=next_labels,
-                           chambers=chambers, open_batches=open_batches,
+                           incubators=incubators, tents=tents, colonizing=colonizing,
+                           open_batches=open_batches,
                            photos_enabled=photo_dir() is not None, error=error,
                            active=active, form=form or {}, max_count=MAX_COUNT,
-                           tokens={a: new_form_token() for a in ("block", "harvest", "end")},
-                           today=str(date.today())), status
+                           tokens={a: new_form_token() for a in ("block", "move", "harvest", "end")},
+                           today=today), status
 
 
 @bp.before_request
@@ -462,7 +586,7 @@ def quick():
     return _page(active=request.args.get("a"))
 
 
-_ACTIONS = {"block": add_blocks, "harvest": log_harvest, "end": end_block}
+_ACTIONS = {"block": add_blocks, "move": move_to_fruiting, "harvest": log_harvest, "end": end_block}
 
 
 @bp.route("/quick/<action>", methods=["POST"])

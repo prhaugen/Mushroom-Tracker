@@ -73,18 +73,57 @@
         </div>
       </div>
 
-      <label for="q-chamber">Tent / chamber</label>
-      <select id="q-chamber" name="chamber_id" required>
-        {% for ch in chambers %}
-        <option value="{{ ch.id }}" {% if form.get('chamber_id')|string == ch.id|string %}selected{% endif %}>{{ ch.name }}</option>
+      {# B-010: new blocks go to incubation; the fruiting chamber is set at the move. #}
+      {% if incubators|length > 1 %}
+      <label for="q-incubator">Incubation chamber</label>
+      <select id="q-incubator" name="colonization_chamber_id" required>
+        <option value="">Pick…</option>
+        {% for ch in incubators %}
+        <option value="{{ ch.id }}" {% if form.get('colonization_chamber_id')|string == ch.id|string %}selected{% endif %}>{{ ch.name }}</option>
         {% endfor %}
       </select>
-      {% if not chambers %}<div class="q-hint">No active chambers. Add one (or clear a Retired date) under Chambers first.</div>{% endif %}
+      {% elif incubators %}
+      <div class="q-hint" id="q-incubator-one">Goes to {{ incubators[0].name }} (incubation).</div>
+      {% else %}
+      <div class="q-error" id="q-no-incubator">No incubation chamber. Add one under
+        <a href="{{ url_for('chambers_list') }}">Chambers</a> with type Incubation before logging blocks.</div>
+      {% endif %}
 
       <label for="q-bdate">Date</label>
       <input id="q-bdate" type="date" name="date" value="{{ form.get('date') or today }}">
 
       <button class="q-save" type="submit">Save block</button>
+    </form>
+  </details>
+
+  {# ── Move to fruiting (B-010) ── #}
+  <details class="q-card" {% if active == 'move' %}open{% endif %}>
+    <summary>Move to fruiting</summary>
+    <form class="q-body" method="post" action="{{ url_for('quick.quick_save', action='move') }}">
+      <input type="hidden" name="form_token" value="{{ tokens.move }}">
+      <label for="q-mbatch">Colonizing block</label>
+      <select id="q-mbatch" name="batch_id" required>
+        <option value="">Pick…</option>
+        {% for b in colonizing %}
+        <option value="{{ b.id }}" {% if form.get('batch_id')|string == b.id|string %}selected{% endif %}>
+          {{ b.label }} · {{ b.species }}{% if b.days_in is not none %} · day {{ b.days_in }}{% endif %}{% if b.chamber_name %} · {{ b.chamber_name }}{% endif %}</option>
+        {% endfor %}
+      </select>
+      {% if not colonizing %}<div class="q-hint">No colonizing blocks.</div>{% endif %}
+
+      <label for="q-mchamber">Fruiting chamber</label>
+      <select id="q-mchamber" name="chamber_id" required>
+        <option value="">Pick…</option>
+        {% for ch in tents %}
+        <option value="{{ ch.id }}" {% if form.get('chamber_id')|string == ch.id|string %}selected{% endif %}>{{ ch.name }}</option>
+        {% endfor %}
+      </select>
+      {% if not tents %}<div class="q-hint">No active fruiting chambers. Add one under Chambers first.</div>{% endif %}
+
+      <label for="q-mdate">Move date</label>
+      <input id="q-mdate" type="date" name="date" value="{{ form.get('date') or today }}">
+
+      <button class="q-save" type="submit">Move block</button>
     </form>
   </details>
 

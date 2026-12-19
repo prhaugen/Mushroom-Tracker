@@ -212,6 +212,10 @@ class TestSchema4(QuickEntryBase):
 
 
 class TestQuickNewBlockTargets(QuickEntryBase):
+    # B-010: a new block goes to incubation (no tent), so fruiting targets are
+    # species-only at block-in; chamber/default fallback happens at the move.
+    WITH_INCUBATOR = True
+
     def setUp(self):
         super().setUp()
         conn = sqlite3.connect(self.db)
@@ -222,38 +226,53 @@ class TestQuickNewBlockTargets(QuickEntryBase):
                          [tuple(r[c] for c in cols) for r in A0028])
         conn.commit(); conn.close()
 
-    def new_block(self, code, chamber_id):
+    def row(self):
+        return query(self.db, "SELECT target_temp_f, target_humidity_rh, targets_source, "
+                              "colonization_target_temp_f FROM batches ORDER BY id DESC LIMIT 1")[0]
+
+    def new_block(self, code):
         r = self.post("block", {"code": code, "sourcing": "own", "wet_weight_g": "1300",
-                                "chamber_id": str(chamber_id), "count": "1"}, follow_redirects=True)
+                                "count": "1"}, follow_redirects=True)
         self.assertEqual(r.status_code, 200)
-        row = query(self.db, "SELECT target_temp_f, target_humidity_rh, targets_source, "
-                             "colonization_target_temp_f FROM batches ORDER BY id DESC LIMIT 1")[0]
         values = json.loads(self.log_rows()[-1]["values_json"])
-        return row, values, html_mod.unescape(r.get_data(as_text=True))
+        return self.row(), values, html_mod.unescape(r.get_data(as_text=True))
+
+    def move(self, chamber_id):
+        r = self.post("move", {"batch_id": str(self.last_id()), "chamber_id": str(chamber_id)},
+                      follow_redirects=True)
+        self.assertEqual(r.status_code, 200)
+        values = json.loads(self.log_rows()[-1]["values_json"])
+        return self.row(), values, html_mod.unescape(r.get_data(as_text=True))
 
     def last_id(self):
         return query(self.db, "SELECT id FROM batches ORDER BY id DESC LIMIT 1")[0][0]
 
     def test_timeline_species_targets_and_log(self):
-        row, values, html = self.new_block("KO", 3)
+        row, values, html = self.new_block("KO")
         self.assertEqual(row, (60.0, 90.0, "species", 70.0))
         self.assertEqual(values["targets"]["targets_source"], "species")
         self.assertIs(values["targets"]["species_range_too_wide"], False)
         self.assertIn("Targets 60 F / 90 % RH (species), colonizing 70 F", html)
+        row, _, html = self.move(3)                    # species still wins over the tent
+        self.assertEqual(row, (60.0, 90.0, "species", 70.0))
 
     def test_species_db_species(self):
         for code, exp in (("PPO", (70.0, 90.0, "species", 72.5)), ("LP", (67.5, 90.0, "species", 72.5)),
                           ("LPAW", (72.5, 90.0, "species", 72.5))):
-            row, values, _ = self.new_block(code, 3)
+            row, values, _ = self.new_block(code)
             self.assertEqual(row, exp, code)
             self.assertEqual(values["targets"]["species_match_from"], "species_db", code)
 
-    def test_wide_range_uses_chamber_and_is_logged(self):
+    def test_wide_range_waits_for_move_then_uses_chamber(self):
         conn = sqlite3.connect(self.db)
         conn.execute("UPDATE species_db SET fruiting_temp_lo_f=50, fruiting_temp_hi_f=80 "
                      "WHERE common_name='Lion''s Pride'")
         conn.commit(); conn.close()
-        row, values, html = self.new_block("LP", 3)
+        row, values, html = self.new_block("LP")
+        self.assertEqual(row, (None, None, None, 72.5))
+        self.assertIs(values["targets"]["species_range_too_wide"], True)
+        self.assertIn("Fruiting targets set at the move to fruiting (species range too wide)", html)
+        row, values, html = self.move(3)
         self.assertEqual(row, (66.0, 87.0, "chamber", 72.5))
         self.assertIs(values["targets"]["species_range_too_wide"], True)
         self.assertIn("(chamber: species range too wide)", html)
@@ -262,7 +281,13 @@ class TestQuickNewBlockTargets(QuickEntryBase):
         conn = sqlite3.connect(self.db)
         conn.execute("DELETE FROM species_db")
         conn.commit(); conn.close()
-        row, values, html = self.new_block("LP", 4)
+        row, values, html = self.new_block("LP")
+        self.assertEqual(row, (None, None, None, None))
+        self.assertIn("Fruiting targets set at the move to fruiting (no species match). Saved", html)
+        page = self.client.get(f"/batch/{self.last_id()}")
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn("Targets: default", page.get_data(as_text=True))
+        row, values, html = self.move(4)
         self.assertEqual(row, (72.0, 90.0, "default", None))
         self.assertIn("Targets 72 F / 90 % RH (default). Saved", html)
         page = self.client.get(f"/batch/{self.last_id()}").get_data(as_text=True)
@@ -270,17 +295,17 @@ class TestQuickNewBlockTargets(QuickEntryBase):
         self.assertNotIn("Colonizing Temp", page)
 
     def test_word_match_named_in_confirmation_and_log(self):
-        row, values, html = self.new_block("VP", 3)
+        row, values, html = self.new_block("VP")
         self.assertEqual(row, (60.0, 90.0, "species", 70.0))
         self.assertIn("Targets 60 F / 90 % RH (species: matched 'pioppino'), colonizing 70 F", html)
         self.assertEqual((values["targets"]["species_match"], values["targets"]["species_match_type"],
                           values["targets"]["species_match_from"]), ("pioppino", "word", "agent_config"))
         self.assertEqual(values["targets"]["colonization_source"], "agent_config")
-        _, _, html = self.new_block("KO", 3)
+        _, _, html = self.new_block("KO")
         self.assertNotIn("matched", html)                      # exact matches are not annotated
 
     def test_batch_page_shows_colonizing_target(self):
-        self.new_block("KO", 3)
+        self.new_block("KO")
         page = self.client.get(f"/batch/{self.last_id()}").get_data(as_text=True)
         self.assertIn("Colonizing Temp", page)
         self.assertIn("70.0&deg;F", page)
