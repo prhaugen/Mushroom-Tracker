@@ -177,7 +177,8 @@ python tools/apply_changeset.py my-change.yaml             # real run
 python tools/apply_changeset.py my-change.yaml --db mushroom_data_sandbox.db --backup-dir <folder>
 ```
 
-- Only `insert`, `update`, `delete` and `upsert` ops (no raw SQL); tables and columns are checked against the DB and values are bound as parameters.
+- Only `insert`, `update`, `delete`, `upsert` and `dedupe` ops (no raw SQL); tables and columns are checked against the DB and values are bound as parameters.
+- `dedupe` (`table`, `key`, `expect_rows`, optional `where`) deletes rows that are exact copies of another row: every column except `key` equal, NULL matching NULL. The columns come from the table's schema at run time; the change set cannot pick a subset. The lowest `key` in each set of copies is kept, and `key` must be the table's single-column primary key.
 - Refuses to run if the DB, the code and the change set disagree on the schema version.
 - A real run backs the DB up first with SQLite's backup API (to `--backup-dir`, else `$MUSHROOM_OPS_DIR/backups/`; with neither it refuses), applies every op in one transaction, rolls back if any op's row count differs from its `expect_rows`, and appends a line to `changeset.log` in the backup folder.
 - See `tools/changeset.example.yaml` for the format (`id`, `approval`, `author`, `created`, `description`, `ops`).

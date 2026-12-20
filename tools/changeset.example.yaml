@@ -25,3 +25,8 @@ ops:
   #   table: _meta
   #   values: {key: example_key, value: "x"}
   #   expect_rows: 1
+  # - op: dedupe            # delete exact copies, keep the lowest key in each set
+  #   table: environment_logs
+  #   key: id               # must be the table's single-column primary key
+  #   where: {chamber_id: 1}   # optional; every other column is compared
+  #   expect_rows: 0

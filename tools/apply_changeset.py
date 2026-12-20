@@ -3,11 +3,18 @@
 Usage:
     python tools/apply_changeset.py <changeset.yaml> [--db PATH] [--dry-run] [--backup-dir PATH]
 
-The change set holds structured ops only (insert, update, delete, upsert);
-there is no raw SQL op. Table and column names must exist in the target DB and
+The change set holds structured ops only (insert, update, delete, upsert,
+dedupe); there is no raw SQL op. Table and column names must exist in the target DB and
 every value is bound as a parameter. A real run first backs the DB up with the
 sqlite3 backup API, then applies all ops in one transaction and rolls back if
 any op touches a different number of rows than its expect_rows.
+
+dedupe removes exact copies: `- op: dedupe`, `table: t`, `key: id`,
+`expect_rows: n`, optional `where:`. Two rows are copies when every column of
+the table except `key` is equal under IS (so NULL matches NULL); the columns
+are read from the schema at run time and cannot be chosen by the change set.
+In each set of copies the row with the lowest key is kept. `key` must be the
+table's single-column primary key.
 
 The backup dir defaults to $MUSHROOM_OPS_DIR/backups; with neither
 --backup-dir nor MUSHROOM_OPS_DIR set, a real run refuses to start.
@@ -24,7 +31,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB = REPO_ROOT / "mushroom_data.db"
-OPS = ("insert", "update", "delete", "upsert")
+OPS = ("insert", "update", "delete", "upsert", "dedupe")
 REQUIRED = ("id", "approval", "author", "created", "description", "ops")
 
 
@@ -73,7 +80,8 @@ def schema(conn):
     for (name,) in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
         cols = conn.execute(f'PRAGMA table_info("{name}")').fetchall()
-        tables[name] = {"cols": [c[1] for c in cols], "pk": [c[1] for c in sorted(cols, key=lambda c: c[5]) if c[5]]}
+        tables[name] = {"cols": [c[1] for c in cols],
+                        "pk": [c[1] for c in sorted(cols, key=lambda c: c[5]) if c[5]]}
     return tables
 
 
@@ -90,7 +98,9 @@ def build(op, i, tables):
     exp = op.get("expect_rows")
     if not isinstance(exp, int) or isinstance(exp, bool) or exp < 0:
         raise ChangesetError(f"{w}: expect_rows must be a non-negative integer")
-    extra = set(op) - {"op", "table", "where", "values", "expect_rows", "all"}
+    extra = set(op) - {"op", "table", "where", "values", "expect_rows", "all", "key"}
+    if "key" in op and kind != "dedupe":
+        extra.add("key")
     if extra:
         raise ChangesetError(f"{w}: unknown key(s) {sorted(extra)}")
     cols = tables[table]["cols"]
@@ -105,6 +115,8 @@ def build(op, i, tables):
         return {c: _scalar(v, f"{w} {name}.{c}") for c, v in d.items()}
 
     q = lambda c: f'"{c}"'
+    if kind == "dedupe":
+        return _dedupe(op, w, table, tables[table], checked, q)
     if kind in ("insert", "upsert"):
         if "where" in op or "all" in op:
             raise ChangesetError(f"{w}: {kind} takes values, not where/all")
@@ -138,6 +150,39 @@ def build(op, i, tables):
     vals = checked("values")
     sets = ", ".join(f"{q(c)}=?" for c in vals)
     return f'UPDATE "{table}" SET {sets} WHERE {cond}', list(vals.values()) + wp, *count
+
+
+def _dedupe(op, w, table, info, checked, q):
+    """Delete rows that equal a lower-key row in every column but the key.
+
+    GROUP BY puts NULLs in one group, which matches IS; COLLATE BINARY keeps
+    text comparison exact even on a NOCASE column. The count and the delete
+    share one condition, so the dry run and expect_rows see the same rows.
+    """
+    if "values" in op or "all" in op:
+        raise ChangesetError(f"{w}: dedupe takes key and optional where, not values/all")
+    key = op.get("key")
+    if not isinstance(key, str) or key not in info["cols"]:
+        raise ChangesetError(f"{w}: key must be an existing column of {table}, got {key!r}")
+    if info["pk"] != [key]:
+        raise ChangesetError(f"{w}: key must be the single-column primary key of {table} "
+                             f"(primary key is {info['pk'] or 'none'})")
+    compare = [c for c in info["cols"] if c != key]
+    if not compare:
+        raise ChangesetError(f"{w}: {table} has no columns to compare besides {key}")
+    if "where" in op:
+        where = checked("where")
+        scope = " AND ".join(f"{q(c)} IS ?" for c in where)
+        wp = list(where.values())
+    else:
+        scope, wp = "1=1", []
+    group = ", ".join(f"{q(c)} COLLATE BINARY" for c in compare)
+    cond = (f"({scope}) AND {q(key)} IS NOT NULL AND {q(key)} NOT IN "
+            f'(SELECT MIN({q(key)}) FROM "{table}" WHERE ({scope}) AND {q(key)} IS NOT NULL '
+            f"GROUP BY {group})")
+    params = wp + wp
+    return (f'DELETE FROM "{table}" WHERE {cond}', params,
+            f'SELECT COUNT(*) FROM "{table}" WHERE {cond}', params)
 
 
 def backup(conn, backup_dir, cs_id):
