@@ -33,7 +33,7 @@ try:
 except ImportError:
     RICH = False
 
-SCHEMA_VERSION = "5"  # 3: entry_log, batches.wet_weight_g (B-005); 4: batches.colonization_target_temp_f, targets_source (B-008); 5: chambers.retired_at (B-009)
+SCHEMA_VERSION = "6"  # 3: entry_log, batches.wet_weight_g (B-005); 4: batches.colonization_target_temp_f, targets_source (B-008); 5: chambers.retired_at (B-009); 6: env_alert_sensor_state (B-023)
 STATUSES    = ["colonizing","colonized","pinning","fruiting","resting","done","contaminated","aborted"]
 LIFECYCLE   = ["colonizing","colonized","pinning","fruiting","resting"]
 SPAWN_TYPES = ["grain","sawdust","plug","liquid_culture","agar","other"]
@@ -624,7 +624,8 @@ def init_db():
         value TEXT
     )""")
 
-    # Per-chamber per-parameter out-of-range streak tracking for SMS alerts
+    # Per-chamber per-parameter alert streaks before schema 6; kept, no longer
+    # written (B-023 moved streaks to env_alert_sensor_state, keyed per sensor)
     c.execute("""CREATE TABLE IF NOT EXISTS env_alert_state (
         chamber_id  INTEGER,
         parameter   TEXT,
@@ -880,6 +881,53 @@ def init_db():
     # retired chamber keeps its history but is not offered for new work.
     if "retired_at" not in {r[1] for r in c.execute("PRAGMA table_info(chambers)")}:
         c.execute("ALTER TABLE chambers ADD COLUMN retired_at TEXT")
+
+    # Schema 6 (B-023): alert streaks per sensor. env_alert_state's primary key
+    # is (chamber_id, parameter), so two sensors in one chamber shared a streak;
+    # a key cannot be changed in place, so this is a new table. sensor_key is
+    # govee_devices.device_id, or 'unknown' for a reading with no sensor
+    # identity (one 'unknown' sensor per chamber). env_alert_state stays as it
+    # was (no longer written) so reverting the code still finds its table.
+    #
+    # Undo (back to schema 5): stop the app; while still on this code, apply a
+    # change set that upserts _meta {key: schema_version, value: "5"} and
+    # updates every env_alert_state row with streak or alerted set to
+    # {streak: 0, alerted: 0} (one update op per (chamber_id, parameter); the
+    # tool has no update-all), so the old code starts from clean streaks and
+    # cannot act on a stale alerted flag; git revert the B-023 commit; restart.
+    # env_alert_sensor_state stays (old code ignores it); dropping it is a
+    # manual DDL step outside apply_changeset.
+    c.execute("""CREATE TABLE IF NOT EXISTS env_alert_sensor_state (
+        chamber_id  INTEGER NOT NULL,
+        sensor_key  TEXT    NOT NULL DEFAULT 'unknown',
+        parameter   TEXT    NOT NULL,
+        streak      INTEGER DEFAULT 0,
+        alerted     INTEGER DEFAULT 0,
+        last_value  REAL,
+        range_lo    REAL,
+        range_hi    REAL,
+        updated_at  TEXT,
+        PRIMARY KEY (chamber_id, sensor_key, parameter)
+    )""")
+    # Upgrading from schema <= 5: carry each open per-chamber streak over to the
+    # climate sensors mapped to that chamber, keeping streak and alerted, so an
+    # excursion that already alerted does not alert again. A climate sensor is an
+    # enabled, non-ambient device with last_synced set: the Govee poll sets
+    # last_synced only when it stored a reading with temperature and humidity,
+    # so misters, lights and plugs never qualify. INSERT OR IGNORE: a row that
+    # already exists is never overwritten, so a rerun changes nothing.
+    _v = c.execute("SELECT value FROM _meta WHERE key='schema_version'").fetchone()
+    if _v is None or (_v[0].isdigit() and int(_v[0]) < 6):
+        c.execute("""INSERT OR IGNORE INTO env_alert_sensor_state
+            (chamber_id, sensor_key, parameter, streak, alerted,
+             last_value, range_lo, range_hi, updated_at)
+            SELECT a.chamber_id, g.device_id, a.parameter, a.streak, a.alerted,
+                   a.last_value, a.range_lo, a.range_hi, a.updated_at
+            FROM env_alert_state a
+            JOIN govee_devices g ON g.chamber_id = a.chamber_id
+            WHERE g.enabled = 1 AND COALESCE(g.is_ambient, 0) = 0
+              AND g.last_synced IS NOT NULL
+              AND (COALESCE(a.streak, 0) > 0 OR COALESCE(a.alerted, 0) = 1)""")
 
     # Seed roadmap milestones only on a fresh install. Once _meta has
     # 'roadmap_seeded', never re-seed, even if the table is emptied. A DB that

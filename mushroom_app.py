@@ -32,7 +32,7 @@ from mushroom_tracker import (init_db, bio_efficiency,
                                SPECIES, next_batch_label, get_all_species,
                                get_substrate_other_options, get_spawn_source_options,
                                active_chambers, default_chamber, is_retired,
-                               fruiting_chambers, location_chamber_sql)
+                               fruiting_chambers, location_chamber_sql, is_incubation)
 
 app = Flask(__name__)
 app.secret_key = 'sgfc-mushroom-v2-2026'
@@ -3557,6 +3557,7 @@ def govee_sync_all(app=None):
 
         # Phase 3: short write transaction — DB held for milliseconds, not seconds.
         inserted = 0
+        pending_alerts = []   # B-023: sent only after the rows are committed
         if results:
             try:
                 conn = get_db()
@@ -3564,7 +3565,13 @@ def govee_sync_all(app=None):
                     # B-018: take the write lock before checking, so a second caller
                     # (manual sync, a stray second scheduler) waits and then sees
                     # this poll's rows instead of inserting the same reading again.
-                    # _check_env_alerts commits, so re-take the lock per device.
+                    # Each device is committed on its own, so re-take the lock per device.
+                    try:                         # B-023: unmapped sensors keep no streak
+                        _prune_unmapped_alert_rows(conn)
+                        conn.commit()
+                    except sqlite3.Error as e:
+                        conn.rollback()
+                        errors.append(f'alert state prune error: {e}')
                     for dev, readings in results:
                         if not conn.in_transaction:
                             conn.execute("BEGIN IMMEDIATE")
@@ -3583,15 +3590,32 @@ def govee_sync_all(app=None):
                             "UPDATE govee_devices SET last_synced=? WHERE device_id=?",
                             (now_str, dev['device_id']))
                         inserted += 1
+                        dev_alerts = []
                         if chamber_id:
-                            _check_env_alerts(conn, chamber_id,
-                                              readings['temp_f'], readings['humidity_rh'],
-                                              readings.get('co2_ppm'))
+                            # B-023: per-sensor streak; a failing alert check rolls
+                            # back only its own state rows, never the reading.
+                            conn.execute("SAVEPOINT env_alerts")
+                            try:
+                                dev_alerts = _check_env_alerts(
+                                    conn, chamber_id,
+                                    readings['temp_f'], readings['humidity_rh'],
+                                    readings.get('co2_ppm'),
+                                    sensor_key=dev['device_id'],
+                                    sensor_name=dev['device_name'])
+                            except Exception as e:
+                                conn.execute("ROLLBACK TO env_alerts")
+                                errors.append(f"{dev['device_name']}: alert check error: {e}")
+                            conn.execute("RELEASE env_alerts")
+                        conn.commit()
+                        pending_alerts += dev_alerts   # only alerts whose rows committed
                     conn.commit()
                 finally:
                     conn.close()
             except Exception as e:
                 errors.append(f'DB write error: {e}')
+
+        # B-023: network sends after commit and close; a failed send loses nothing.
+        _send_pending_alerts(pending_alerts)
 
         return inserted, skipped, errors
     finally:
@@ -3879,16 +3903,17 @@ def _get_gmail_password() -> str | None:
 
 def _send_alert_email(chamber_name: str, param: str, value: float,
                       lo: float, hi: float, batch_label: str,
-                      species: str, streak: int, unit: str):
+                      species: str, streak: int, unit: str) -> bool:
+    """Send one alert email. True if sent; False if skipped or failed (B-023)."""
     import logging, smtplib
     from email.mime.text import MIMEText
     log      = logging.getLogger(__name__)
     gmail    = _get_app_setting('alert_gmail')
     gmail_pw = _get_gmail_password()
     if not gmail:
-        log.warning("Email alert skipped — alert_gmail not configured"); return
+        log.warning("Email alert skipped — alert_gmail not configured"); return False
     if not gmail_pw:
-        log.warning("Email alert skipped — GMAIL_APP_PASSWORD not set"); return
+        log.warning("Email alert skipped — GMAIL_APP_PASSWORD not set"); return False
 
     param_name = {'temp': 'Temperature', 'humidity': 'Humidity', 'co2': 'CO2'}.get(param, param)
     minutes    = streak * 10
@@ -3910,18 +3935,21 @@ def _send_alert_email(chamber_name: str, param: str, value: float,
             server.login(gmail, gmail_pw)
             server.sendmail(gmail, [gmail], msg.as_string())
         log.info("Email alert sent: %s %s=%.1f%s", chamber_name, param, value, unit)
+        return True
     except Exception as e:
         log.error("Email alert failed: %s", e)
+        return False
 
 
 def _send_ntfy_alert(chamber_name: str, param: str, value: float,
                      lo: float, hi: float, batch_label: str,
-                     species: str, streak: int, unit: str):
+                     species: str, streak: int, unit: str) -> bool:
+    """Send one ntfy alert. True if sent; False if skipped or failed (B-023)."""
     import logging, urllib.request
     log   = logging.getLogger(__name__)
     topic = _get_app_setting('alert_ntfy_topic')
     if not topic:
-        log.warning("ntfy alert skipped — alert_ntfy_topic not configured"); return
+        log.warning("ntfy alert skipped — alert_ntfy_topic not configured"); return False
 
     param_name = {'temp': 'Temperature', 'humidity': 'Humidity', 'co2': 'CO2'}.get(param, param)
     minutes    = streak * 10
@@ -3945,76 +3973,175 @@ def _send_ntfy_alert(chamber_name: str, param: str, value: float,
         )
         urllib.request.urlopen(req, timeout=10)
         log.info("ntfy alert sent: %s %s=%.1f%s streak=%d", chamber_name, param, value, unit, streak)
+        return True
     except Exception as e:
         log.error("ntfy send failed: %s", e)
+        return False
 
 
-def _check_env_alerts(conn, chamber_id: int, temp_f, humidity_rh, co2_ppm=None):
-    """Check a new reading against active-batch thresholds; SMS after 3 consecutive violations."""
+UNKNOWN_SENSOR = 'unknown'   # B-023: sensor_key for a reading with no sensor identity
+
+# B-023 (Paul, 2026-12-20): an incubation chamber alerts only this far outside
+# the colonizing temperature range of its blocks (70-75 F alerts below 68 or
+# above 77). Incubation chambers only; fruiting ranges get no margin.
+INCUBATION_TEMP_MARGIN_F = 2.0
+
+# (parameter, timeline key, unit, margin) checked per chamber kind. An incubation
+# chamber uses the species' colonizing range; species data has a colonizing
+# temperature only (colonization is humidity-insensitive, no colonizing CO2), so
+# an incubation chamber alerts on temperature alone.
+_FRUITING_CHECKS = (('temp', 'fruiting_temp_f', '°F', 0.0),
+                    ('humidity', 'fruiting_humidity_rh', '%', 0.0),
+                    ('co2', 'fruiting_co2_ppm', ' ppm', 0.0))
+_COLONIZING_CHECKS = (('temp', 'colonization_temp_f', '°F', INCUBATION_TEMP_MARGIN_F),)
 
 
+def _reset_alert_rows(conn, chamber_id, sensor_key=None, now_str=None):
+    """Zero streak/alerted for a chamber (one sensor, or every sensor when None)."""
+    now_str = now_str or datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    sql = ("UPDATE env_alert_sensor_state SET streak=0, alerted=0, updated_at=? "
+           "WHERE chamber_id=? AND (streak<>0 OR alerted<>0)")
+    params = [now_str, chamber_id]
+    if sensor_key is not None:
+        sql += " AND sensor_key=?"
+        params.append(sensor_key)
+    conn.execute(sql, params)
+
+
+def _prune_unmapped_alert_rows(conn):
+    """B-023: drop streak rows of sensors no longer mapped (enabled) to that chamber.
+    'unknown' rows (readings with no sensor identity) are kept."""
+    conn.execute("""DELETE FROM env_alert_sensor_state
+        WHERE sensor_key <> ? AND NOT EXISTS (
+            SELECT 1 FROM govee_devices g
+            WHERE g.device_id = env_alert_sensor_state.sensor_key
+              AND g.chamber_id = env_alert_sensor_state.chamber_id
+              AND g.enabled = 1)""", (UNKNOWN_SENSOR,))
+
+
+def _check_env_alerts(conn, chamber_id: int, temp_f, humidity_rh, co2_ppm=None,
+                      sensor_key=None, sensor_name=None):
+    """Check a new reading against the ranges of the active blocks in the chamber.
+
+    B-023: blocks are the ones physically in the chamber (location_chamber_sql),
+    so a block that moved is judged in its new chamber. An incubation chamber
+    uses colonizing temperature ranges widened by INCUBATION_TEMP_MARGIN_F; every
+    other chamber uses fruiting ranges. A parameter is out of range when any
+    block's range is broken (the first such block names the message). Only
+    parameters with a value in this reading are tracked. Streaks are kept per
+    sensor (env_alert_sensor_state); sensor_key None counts as one 'unknown'
+    sensor per chamber. An alert is due after 3 consecutive violations.
+
+    Never commits and never sends: it returns the due alerts as dicts
+    {'key': (chamber_id, sensor_key, parameter), 'args': (...)}; the caller sends
+    them with _send_pending_alerts() after its commit."""
     if not _get_app_setting('alert_enabled', '0') == '1':
-        return
+        return []
 
     chamber = conn.execute("SELECT * FROM chambers WHERE id=?", (chamber_id,)).fetchone()
-    if not chamber or is_retired(chamber):  # B-009: a retired chamber raises no alerts
-        return
+    if not chamber:
+        return []
+    now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    if is_retired(chamber):  # B-009: a retired chamber raises no alerts
+        _reset_alert_rows(conn, chamber_id, None, now_str)
+        return []
     chamber_name = chamber['name']
+    sensor_key = str(sensor_key) if sensor_key not in (None, '') else UNKNOWN_SENSOR
+    display_name = f"{chamber_name} ({sensor_name})" if sensor_name else chamber_name
+    if sensor_key != UNKNOWN_SENSOR:
+        # the sensor reports from this chamber now; rows from an old mapping go
+        conn.execute("DELETE FROM env_alert_sensor_state WHERE sensor_key=? AND chamber_id<>?",
+                     (sensor_key, chamber_id))
 
-    batches = conn.execute("""
+    batches = conn.execute(f"""
         SELECT label, species FROM batches
-        WHERE chamber_id=? AND status NOT IN ('done','contaminated','aborted')
+        WHERE {location_chamber_sql('')}=? AND status NOT IN ('done','contaminated','aborted')
+        ORDER BY id
     """, (chamber_id,)).fetchall()
     if not batches:
-        return
+        _reset_alert_rows(conn, chamber_id, sensor_key, now_str)
+        return []
+
+    checks = _COLONIZING_CHECKS if is_incubation(chamber) else _FRUITING_CHECKS
+    values = {'temp': temp_f, 'humidity': humidity_rh, 'co2': co2_ppm}
 
     # Collect violations — first batch whose range is broken wins the message
     violations = {}
     for batch in batches:
-        tl     = _lookup_timeline(batch['species'], conn)   # B-017: species_db ranges, cached
+        tl = _lookup_timeline(batch['species'], conn)   # B-017: species_db ranges, cached
+        for param, key, unit, margin in checks:
+            val = values[param]
+            if val is None or param in violations:
+                continue
+            lo, hi = tl[key]
+            lo, hi = lo - margin, hi + margin
+            if val < lo or val > hi:
+                violations[param] = (val, lo, hi, batch['label'], batch['species'], unit)
 
-        t_lo, t_hi = tl['fruiting_temp_f']
-        h_lo, h_hi = tl['fruiting_humidity_rh']
-        c_lo, c_hi = tl['fruiting_co2_ppm']
-
-        if temp_f is not None and 'temp' not in violations:
-            if temp_f < t_lo or temp_f > t_hi:
-                violations['temp'] = (temp_f, t_lo, t_hi, batch['label'], batch['species'], '°F')
-
-        if humidity_rh is not None and 'humidity' not in violations:
-            if humidity_rh < h_lo or humidity_rh > h_hi:
-                violations['humidity'] = (humidity_rh, h_lo, h_hi, batch['label'], batch['species'], '%')
-
-        if co2_ppm is not None and 'co2' not in violations:
-            if co2_ppm < c_lo or co2_ppm > c_hi:
-                violations['co2'] = (co2_ppm, c_lo, c_hi, batch['label'], batch['species'], ' ppm')
-
-    now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-
+    pending = []
     for param, (val, lo, hi, label, species, unit) in violations.items():
-        row    = conn.execute(
-            "SELECT streak, alerted FROM env_alert_state WHERE chamber_id=? AND parameter=?",
-            (chamber_id, param)).fetchone()
+        row = conn.execute(
+            "SELECT streak, alerted FROM env_alert_sensor_state "
+            "WHERE chamber_id=? AND sensor_key=? AND parameter=?",
+            (chamber_id, sensor_key, param)).fetchone()
         streak  = (row['streak'] + 1) if row else 1
         alerted = row['alerted'] if row else 0
-        conn.execute("""INSERT OR REPLACE INTO env_alert_state
-            (chamber_id, parameter, streak, alerted, last_value, range_lo, range_hi, updated_at)
-            VALUES (?,?,?,?,?,?,?,?)""",
-            (chamber_id, param, streak, alerted, val, lo, hi, now_str))
-        if streak >= 3 and not alerted:
-            _send_ntfy_alert(chamber_name, param, val, lo, hi, label, species, streak, unit)
-            _send_alert_email(chamber_name, param, val, lo, hi, label, species, streak, unit)
-            conn.execute(
-                "UPDATE env_alert_state SET alerted=1 WHERE chamber_id=? AND parameter=?",
-                (chamber_id, param))
+        due = streak >= 3 and not alerted
+        # alerted is set now and cleared again by _send_pending_alerts if no
+        # channel delivers, so the next out-of-range reading retries
+        conn.execute("""INSERT OR REPLACE INTO env_alert_sensor_state
+            (chamber_id, sensor_key, parameter, streak, alerted, last_value, range_lo, range_hi, updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?)""",
+            (chamber_id, sensor_key, param, streak, 1 if (alerted or due) else 0,
+             val, lo, hi, now_str))
+        if due:
+            pending.append({'key': (chamber_id, sensor_key, param),
+                            'args': (display_name, param, val, lo, hi, label, species, streak, unit)})
 
-    # Reset any parameter now back in range
+    # Reset any parameter of this sensor now back in range
     for param in ('temp', 'humidity', 'co2'):
         if param not in violations:
-            conn.execute("""UPDATE env_alert_state SET streak=0, alerted=0, updated_at=?
-                WHERE chamber_id=? AND parameter=?""", (now_str, chamber_id, param))
+            conn.execute("""UPDATE env_alert_sensor_state SET streak=0, alerted=0, updated_at=?
+                WHERE chamber_id=? AND sensor_key=? AND parameter=?""",
+                (now_str, chamber_id, sensor_key, param))
 
-    conn.commit()
+    return pending
+
+
+def _send_pending_alerts(pending):
+    """Send alerts returned by _check_env_alerts. Call only after the commit (B-023).
+
+    An alert counts as delivered when at least one channel (ntfy or email) sends
+    it. If none does, the failure is logged at error level and the row's alerted
+    flag is cleared, so the next out-of-range reading (next poll) retries: at most
+    one retry per poll. Returns the keys that were not delivered."""
+    import logging
+    log = logging.getLogger(__name__)
+    failed = []
+    for item in pending or ():
+        delivered = False
+        for send in (_send_ntfy_alert, _send_alert_email):
+            try:
+                if send(*item['args']):
+                    delivered = True
+            except Exception as e:
+                log.error("alert send failed (%s): %s", getattr(send, '__name__', 'send'), e)
+        if not delivered:
+            log.error("alert not delivered, will retry on the next reading: %s", item['key'])
+            failed.append(item['key'])
+    if failed:
+        try:
+            conn = get_db()
+            try:
+                conn.executemany(
+                    "UPDATE env_alert_sensor_state SET alerted=0 "
+                    "WHERE chamber_id=? AND sensor_key=? AND parameter=?", failed)
+                conn.commit()
+            finally:
+                conn.close()
+        except Exception as e:
+            log.error("could not clear alerted flag for retry: %s", e)
+    return failed
 
 
 @app.route('/settings/alerts', methods=['GET', 'POST'])
@@ -4066,11 +4193,14 @@ def alert_settings():
 
     settings = {r['key']: r['value'] for r in conn.execute("SELECT key,value FROM app_settings").fetchall()}
     alert_state = conn.execute("""
-        SELECT a.*, c.name AS chamber_name
-        FROM env_alert_state a
+        SELECT a.*, c.name AS chamber_name,
+               COALESCE(g.device_name, a.sensor_key) AS sensor_name
+        FROM env_alert_sensor_state a
         JOIN chambers c ON c.id = a.chamber_id
+        LEFT JOIN govee_devices g ON g.device_id = a.sensor_key
+        WHERE a.sensor_key = ? OR (g.chamber_id = a.chamber_id AND g.enabled = 1)
         ORDER BY a.updated_at DESC
-    """).fetchall()
+    """, (UNKNOWN_SENSOR,)).fetchall()   # B-023: per sensor; unmapped sensors not listed
     conn.close()
     return render_template('alert_settings.html', settings=settings,
                            alert_state=alert_state, gmail_pw_set=bool(_get_gmail_password()))

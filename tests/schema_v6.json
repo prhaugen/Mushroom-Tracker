@@ -143,6 +143,17 @@
    ["reviewed_at", "TEXT", 0, null, 0],
    ["form_token", "TEXT", 0, null, 0]
   ],
+  "env_alert_sensor_state": [
+   ["chamber_id", "INTEGER", 1, null, 1],
+   ["sensor_key", "TEXT", 1, "'unknown'", 2],
+   ["parameter", "TEXT", 1, null, 3],
+   ["streak", "INTEGER", 0, "0", 0],
+   ["alerted", "INTEGER", 0, "0", 0],
+   ["last_value", "REAL", 0, null, 0],
+   ["range_lo", "REAL", 0, null, 0],
+   ["range_hi", "REAL", 0, null, 0],
+   ["updated_at", "TEXT", 0, null, 0]
+  ],
   "env_alert_state": [
    ["chamber_id", "INTEGER", 0, null, 1],
    ["parameter", "TEXT", 0, null, 2],

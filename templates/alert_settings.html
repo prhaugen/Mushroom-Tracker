@@ -82,6 +82,7 @@
       <thead>
         <tr>
           <th>Chamber</th>
+          <th>Sensor</th>
           <th>Parameter</th>
           <th>Streak</th>
           <th>Last Value</th>
@@ -94,6 +95,7 @@
         {% for row in alert_state %}
         <tr>
           <td class="fw-600">{{ row.chamber_name }}</td>
+          <td class="td-m">{{ row.sensor_name }}</td>
           <td class="td-m">{{ row.parameter | title }}</td>
           <td>
             <span style="font-weight:600;color:{{ 'var(--red)' if row.streak >= 3 else 'var(--amber)' if row.streak > 0 else 'var(--text-muted)' }}">

@@ -220,8 +220,9 @@ class AppFallbackBase(QuickEntryBase):
              mock.patch.object(mushroom_app, "_send_ntfy_alert"), \
              mock.patch.object(mushroom_app, "_send_alert_email"):
             mushroom_app._check_env_alerts(conn, 1, temp_f, humidity_rh)
+        conn.commit()                 # B-023: the caller commits, then sends
         return {r[0]: r[1:] for r in query(
-            self.db, "SELECT parameter, streak, range_lo, range_hi FROM env_alert_state")}
+            self.db, "SELECT parameter, streak, range_lo, range_hi FROM env_alert_sensor_state")}
 
 
 class TestAlerts(AppFallbackBase):
