@@ -1,4 +1,7 @@
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
 *.pdf
 __pycache__/
 *.pyc
