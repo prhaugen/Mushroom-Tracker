@@ -26,6 +26,10 @@ code Paul did not see. No free text is ever stored as a species.
 
 Label prefixes in use ("PREFIX-..." with the part after the last "-"): from
 batches.label (with batches.species) and slants.label (with slants.species).
+Slant labels carry a leading "S-" marker ("S-BH-001"); scan_labels strips
+it (case-insensitive, slants only) before taking the prefix, so S-BH-001
+counts as BH exactly as BH-001 did. Batch labels are read as they are, so a
+batch code that starts with S ("SNO-002") is never touched.
 lc_jars, grain_jars and lc_lots have no label column; process_runs.label is
 free text ("Straw - 2026-01-02") with no species, so neither counts.
 Label numbering counts batches only: next = highest numeric suffix among batch
@@ -139,12 +143,24 @@ def _label_rows(conn):
                 yield table, label, species
 
 
+SLANT_MARKER = "S-"
+
+
+def label_prefix(table, label):
+    """(prefix, number part) of a label; a slant label drops a leading "S-" first."""
+    label = label or ""
+    if table == "slants" and label[:len(SLANT_MARKER)].upper() == SLANT_MARKER:
+        label = label[len(SLANT_MARKER):]
+    prefix, _, num = label.rpartition("-")
+    return prefix, num
+
+
 def scan_labels(conn):
     """({PREFIX: {normalised species: count}} over batches + slants,
     {PREFIX: highest numeric suffix} over batches only)."""
     users, max_seq = {}, {}
     for table, label, species in _label_rows(conn):
-        prefix, _, num = (label or "").rpartition("-")
+        prefix, num = label_prefix(table, label)
         prefix = prefix.upper()
         if not prefix:
             continue

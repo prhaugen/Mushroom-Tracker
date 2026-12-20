@@ -172,6 +172,81 @@ class TestSlantPrefixes(Base):
         self.assertEqual(self.api_label("Tiger Tooth"), "TGR-001")
 
 
+class TestSlantMarker(Base):
+    """B-028: slant labels may carry a leading "S-" marker (S-BH-001); it is not part of the code."""
+    EXTRA_SPECIES = ("Bear's Head", "Brown Beech", "Comb Tooth", "Hemlock Reishi", "Tarragon Oyster")
+    # (label without marker, species); BBS and CTO differ from the derived codes (BB, CT), so
+    # they only come out if the slant labels still pin them.
+    SLANTS = [("BH-001", "Bear's Head"), ("BH-002", "Bear's Head"), ("TT-001", "Turkey Tail"),
+              ("BBS-001", "Brown Beech"), ("CTO-001", "Comb Tooth"), ("HR-001", "Hemlock Reishi"),
+              ("TO-001", "Tarragon Oyster")]
+    EXPECTED = {"Bear's Head": "BH", "Turkey Tail": "TT", "Brown Beech": "BBS", "Comb Tooth": "CTO",
+                "Hemlock Reishi": "HR", "Tarragon Oyster": "TO"}
+
+    def setUp(self):
+        super().setUp()
+        for name in self.EXTRA_SPECIES:
+            self.sql_exec("INSERT INTO species_db (common_name) VALUES (?)", (name,))
+
+    def codes(self):
+        p = self.picker()
+        return {c["name"]: (c["code"], c["next"]) for c in p.yours + p.all}
+
+    def test_marker_gives_same_codes_as_old_labels(self):
+        for label, species in self.SLANTS:
+            self.add_slant(label, species)
+        before = self.codes()
+        self.sql_exec("UPDATE slants SET label = 'S-' || label")
+        after = self.codes()
+        self.assertEqual(after, before)
+        for species, code in self.EXPECTED.items():
+            self.assertEqual(after[species], (code, f"{code}-001"), species)
+            self.assertEqual(self.api_label(species), f"{code}-001", species)
+        self.assertFalse([c for c, _ in after.values() if c.startswith("S-")])
+
+    def test_marker_is_case_insensitive(self):
+        self.add_slant("s-bbs-001", "Brown Beech")
+        self.assertEqual(self.codes()["Brown Beech"], ("BBS", "BBS-001"))
+
+    def test_species_only_on_marked_slant_gets_code_without_marker(self):
+        self.add_slant("S-VMZ-001", "Velvet Made-up")
+        self.add_slant("S-VMZ-002", "Velvet Made-up")
+        self.assertEqual(self.api_label("Velvet Made-up"), "VMZ-001")
+        conn = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(species_picker.code_for(conn, "Velvet Made-up"), "VMZ")
+            users, max_seq = species_picker.scan_labels(conn)
+        finally:
+            conn.close()
+        self.assertIn("VMZ", users)
+        self.assertNotIn("S-VMZ", users)
+        self.assertNotIn("VMZ", max_seq)              # numbering counts batches only
+
+    def test_marked_slant_of_other_species_still_blocks_code(self):
+        self.add_slant("S-AF-001", "Other Made-up Thing")
+        self.assertEqual(self.codes()["Amber Fan"][0], "AFA")
+
+    def test_batch_labels_unchanged_including_codes_starting_with_s(self):
+        self.add_batch("SNO-002", "Snow Oyster")
+        self.add_slant("S-SNO-001", "Snow Oyster")
+        self.add_slant("SNO-004", "Snow Oyster")         # an unmarked slant still counts as SNO
+        self.add_batch("S-Q-001", "Made-up Q")           # a batch label is read as written
+        self.assertEqual(self.api_label("Snow Oyster"), "SNO-003")
+        self.assertEqual(self.codes()["Snow Oyster"], ("SNO", "SNO-003"))
+        self.assertEqual(self.api_label("Made-up Q"), "S-Q-002")
+        self.assertEqual(species_picker.label_prefix("batches", "S-Q-001"), ("S-Q", "001"))
+        self.assertEqual(species_picker.label_prefix("batches", "SNO-002"), ("SNO", "002"))
+        self.assertEqual(species_picker.label_prefix("slants", "S-SNO-001"), ("SNO", "001"))
+        self.assertEqual(species_picker.label_prefix("slants", "SNO-004"), ("SNO", "004"))
+        self.assertEqual(species_picker.label_prefix("slants", "S-001"), ("", "001"))
+        conn = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(species_picker.next_label(conn, "SNO"), "SNO-003")
+            self.assertEqual(quick_entry.next_label(conn, "SNO"), 2)
+        finally:
+            conn.close()
+
+
 class TestOneResolver(Base):
     def test_batch_add_label_api_and_quick_entry_agree(self):
         for species, label in (("Pink Ghost", "PGH-001"), ("Kurly Oyster", "KOY-001"),
