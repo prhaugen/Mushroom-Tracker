@@ -13,19 +13,30 @@ static bool haveCal = false;
 
 // ── XPT2046 bit-bang ───────────────────────────────────────────────────────
 
+// Clocked at ~250 kHz: the ADC samples during the last 3 command clocks and needs
+// >= 1.5 us for it. Full-speed digitalWrite gave short, low, noisy readings.
+static inline void clk() {
+  delayMicroseconds(2);
+  digitalWrite(PIN_TOUCH_CLK, HIGH);
+  delayMicroseconds(2);
+  digitalWrite(PIN_TOUCH_CLK, LOW);
+}
+
 static uint16_t xfer(uint8_t cmd) {
   for (int i = 7; i >= 0; i--) {
     digitalWrite(PIN_TOUCH_MOSI, (cmd >> i) & 1);
-    digitalWrite(PIN_TOUCH_CLK, HIGH);
-    digitalWrite(PIN_TOUCH_CLK, LOW);
+    clk();
   }
   // DIN must stay low while the result clocks out: a high DIN here is read as the
   // start bit of a new command and garbles the conversion.
   digitalWrite(PIN_TOUCH_MOSI, LOW);
   uint16_t r = 0;
   for (int i = 0; i < 16; i++) {
+    delayMicroseconds(2);
     digitalWrite(PIN_TOUCH_CLK, HIGH);
+    delayMicroseconds(1);
     r = (r << 1) | digitalRead(PIN_TOUCH_MISO);
+    delayMicroseconds(1);
     digitalWrite(PIN_TOUCH_CLK, LOW);
   }
   return (r >> 3) & 0x0FFF;
@@ -45,6 +56,7 @@ static bool sample(int& rx, int& ry) {
   int z1 = xfer(0xB3), z2 = xfer(0xC3);
   int z = z1 + 4095 - z2;
   int xs[5], ys[5];
+  xfer(0xD3); xfer(0x93);                        // first pair settles the panel: discard
   for (int i = 0; i < 5; i++) { xs[i] = xfer(0xD3); ys[i] = xfer(0x93); }
   xfer(0xD0);                                    // power down, PENIRQ back on
   digitalWrite(PIN_TOUCH_CS, HIGH);
@@ -124,8 +136,8 @@ bool touchRead(int16_t& x, int16_t& y) {
 static void loadCal() {
   Preferences p;
   p.begin("kiosk", true);
-  haveCal = p.getBytesLength("touchcal") == sizeof(Cal) &&
-            p.getBytes("touchcal", &cal, sizeof(Cal)) == sizeof(Cal);
+  haveCal = p.getBytesLength("touchcal2") == sizeof(Cal) &&
+            p.getBytes("touchcal2", &cal, sizeof(Cal)) == sizeof(Cal);
   p.end();
 }
 
@@ -201,7 +213,7 @@ void touchCalibrate() {
       haveCal = true;
       Preferences p;
       p.begin("kiosk", false);
-      p.putBytes("touchcal", &cal, sizeof(Cal));
+      p.putBytes("touchcal2", &cal, sizeof(Cal));
       p.end();
       tft.fillScreen(TFT_BLACK);
       return;

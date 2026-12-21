@@ -2,7 +2,7 @@
 #pragma once
 
 #ifndef FW_VERSION
-#define FW_VERSION "0.1.3"          // bump for every OTA release (semver, X.Y.Z)
+#define FW_VERSION "0.1.4"          // bump for every OTA release (semver, X.Y.Z)
 #endif
 
 // ── Panel ──────────────────────────────────────────────────────────────────
@@ -52,7 +52,7 @@
 
 // ── Touch filtering (resistive panel, damp or gloved fingers) ──────────────
 #define TOUCH_Z_MIN        350      // pressure below this is not a touch
-#define TOUCH_MAX_SPREAD    60      // raw spread allowed across one burst of samples
+#define TOUCH_MAX_SPREAD   100      // raw spread allowed across one burst of samples
 #define TOUCH_PRESS_READS    2      // consecutive good reads before a press counts
 #define TOUCH_RELEASE_READS  2      // consecutive empty reads before a release counts
 #define TOUCH_STUCK_MS   15000      // a press that never moves for this long is ignored (condensation)
