@@ -2,7 +2,7 @@
 #pragma once
 
 #ifndef FW_VERSION
-#define FW_VERSION "0.1.0"          // bump for every OTA release (semver, X.Y.Z)
+#define FW_VERSION "0.1.3"          // bump for every OTA release (semver, X.Y.Z)
 #endif
 
 // ── Panel ──────────────────────────────────────────────────────────────────
@@ -72,6 +72,7 @@
 #define REPLAY_MS          30000UL  // retry the offline queue
 #define OTA_FIRST_MS       60000UL  // first update check after boot
 #define OTA_EVERY_MS    21600000UL  // then every 6 h
+#define OTA_RETRY_MS      300000UL  // after a failed check
 #define HEALTHY_AFTER_MS   15000UL  // a new image is marked good after this, with Wi-Fi up...
 #define HEALTHY_WITHIN_MS  60000UL  // ...or rolled back if it can't by this time
 #define UNDO_MS            10000UL

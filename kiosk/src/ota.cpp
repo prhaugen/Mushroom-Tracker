@@ -104,20 +104,20 @@ static bool newer(const String& a, const String& b) {   // a > b, both X.Y.Z
   return a3 > b3;
 }
 
-void otaCheck() {
-  if (pending && !healthy) return;            // don't stack updates on an untested image
+bool otaCheck() {
+  if (pending && !healthy) return true;            // don't stack updates on an untested image
   WiFiClient client;
   HTTPClient http;
   int code = netHttpGetStream("/api/kiosk/firmware?current=" FW_VERSION, http, client);
   if (code != 200) {
     http.end();
     setStatus("check failed (" + String(code) + ")");
-    return;
+    return false;
   }
   JsonDocument d;
   DeserializationError err = deserializeJson(d, http.getString());
   http.end();
-  if (err) { setStatus("check failed (bad reply)"); return; }
+  if (err) { setStatus("check failed (bad reply)"); return false; }
   String ver = d["version"] | "";
   String url = d["url"] | "";
   String sha = d["sha256"] | "";
@@ -126,11 +126,11 @@ void otaCheck() {
   p.begin("kiosk", true);
   String bad = p.getString("badver", "");
   p.end();
-  if (!(d["update"] | false) || !newer(ver, FW_VERSION)) { setStatus("up to date (" FW_VERSION ")"); return; }
-  if (ver == bad) { setStatus(ver + " failed before; skipped"); return; }
+  if (!(d["update"] | false) || !newer(ver, FW_VERSION)) { setStatus("up to date (" FW_VERSION ")"); return true; }
+  if (ver == bad) { setStatus(ver + " failed before; skipped"); return true; }
   if (size <= 0 || sha.length() != 64 || !url.startsWith("/api/kiosk/firmware/")) {
     setStatus("bad update info");
-    return;
+    return true;
   }
 
   setStatus("downloading " + ver);
@@ -140,7 +140,7 @@ void otaCheck() {
   if (code != 200 || h2.getSize() != size || !Update.begin(size, U_FLASH)) {
     h2.end();
     setStatus("download failed (" + String(code) + ")");
-    return;
+    return true;
   }
   SHA256Builder hash;
   hash.begin();
@@ -164,11 +164,11 @@ void otaCheck() {
   if (got != size || !sha.equalsIgnoreCase(hex)) {
     Update.abort();
     setStatus(got != size ? "download incomplete" : "checksum mismatch; not installed");
-    return;
+    return true;
   }
   if (!Update.end(true)) {
     setStatus("flash write failed");
-    return;
+    return true;
   }
   Preferences w;
   w.begin("kiosk", false);
@@ -179,4 +179,5 @@ void otaCheck() {
   setStatus("installed " + ver + ", restarting");
   delay(500);
   ESP.restart();
+  return true;
 }

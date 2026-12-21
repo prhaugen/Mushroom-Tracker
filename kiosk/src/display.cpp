@@ -100,7 +100,9 @@ static uint32_t tickCb() { return millis(); }
 void displayBegin() {
   tft.init();
 #if PANEL_VARIANT == 1
-  tft.setRotation(2);
+  // LovyanGFX rotation 4 = MADCTL MY (+ML): the same one-axis flip as Adafruit's
+  // rotation 2. LovyanGFX's own rotation 2 flips both axes (mirrored text).
+  tft.setRotation(4);
 #else
   tft.setRotation(1);
 #endif

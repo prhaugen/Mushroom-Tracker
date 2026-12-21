@@ -19,6 +19,9 @@ static uint16_t xfer(uint8_t cmd) {
     digitalWrite(PIN_TOUCH_CLK, HIGH);
     digitalWrite(PIN_TOUCH_CLK, LOW);
   }
+  // DIN must stay low while the result clocks out: a high DIN here is read as the
+  // start bit of a new command and garbles the conversion.
+  digitalWrite(PIN_TOUCH_MOSI, LOW);
   uint16_t r = 0;
   for (int i = 0; i < 16; i++) {
     digitalWrite(PIN_TOUCH_CLK, HIGH);
@@ -37,7 +40,7 @@ static int median5(int* v) {
 // One burst: pressure plus 5 X/Y pairs. False when no press, too light, or noisy
 // (a droplet or a sliding finger gives scattered samples).
 static bool sample(int& rx, int& ry) {
-  if (digitalRead(PIN_TOUCH_IRQ) == HIGH) return false;   // PENIRQ: nothing pressed
+  int irq = digitalRead(PIN_TOUCH_IRQ);   // logged only: pressure decides (works even if PENIRQ doesn't)
   digitalWrite(PIN_TOUCH_CS, LOW);
   int z1 = xfer(0xB3), z2 = xfer(0xC3);
   int z = z1 + 4095 - z2;
@@ -45,10 +48,16 @@ static bool sample(int& rx, int& ry) {
   for (int i = 0; i < 5; i++) { xs[i] = xfer(0xD3); ys[i] = xfer(0x93); }
   xfer(0xD0);                                    // power down, PENIRQ back on
   digitalWrite(PIN_TOUCH_CS, HIGH);
-  if (z1 == 0 || z < TOUCH_Z_MIN) return false;
   int mx = median5(xs), my = median5(ys);
+  static uint32_t lastLog = 0;
+  if (!haveCal && z1 > 0 && millis() - lastLog > 250) {          // raw values on serial while calibrating
+    lastLog = millis();
+    Serial.printf("touch raw irq=%d z1=%d z2=%d z=%d x=%d..%d y=%d..%d\n", irq, z1, z2, z, xs[0], xs[4], ys[0], ys[4]);
+  }
+  if (z1 == 0 || z < TOUCH_Z_MIN) return false;
   if (xs[3] - xs[1] > TOUCH_MAX_SPREAD || ys[3] - ys[1] > TOUCH_MAX_SPREAD) return false;
-  if (mx < 50 || mx > 4050 || my < 50 || my > 4050) return false;   // rail = no contact
+  // Stuck at a rail = no contact. Real corners read as low as ~45 on this panel.
+  if (mx < 8 || mx > 4087 || my < 8 || my > 4087) return false;
   rx = mx;
   ry = my;
   return true;

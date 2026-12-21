@@ -6,6 +6,7 @@
 #include <Preferences.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <esp_mac.h>
 #include <esp_random.h>
 #include "config.h"
 #include "evqueue.h"
@@ -243,7 +244,8 @@ static void netTask(void*) {
     if (netWifiUp() && (firstOta ? now > OTA_FIRST_MS : now - lastOta > OTA_EVERY_MS)) {
       firstOta = false;
       lastOta = now;
-      otaCheck();
+      // A failed check (server not resolved yet, laptop asleep) tries again in 5 min, not 6 h.
+      if (!otaCheck()) lastOta = now - OTA_EVERY_MS + OTA_RETRY_MS;
     }
     if (netWifiUp()) rssi = WiFi.RSSI();
     ArduinoOTA.handle();
@@ -262,7 +264,7 @@ void netBegin() {
   p.end();
 
   uint8_t mac[6];
-  WiFi.macAddress(mac);
+  esp_read_mac(mac, ESP_MAC_WIFI_STA);    // WiFi.macAddress() is junk before Wi-Fi starts on core 3
   char hn[16];
   snprintf(hn, sizeof hn, "esp32-%02x%02x", mac[4], mac[5]);   // house rule: name from the MAC
   hostname = hn;

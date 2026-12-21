@@ -21,6 +21,11 @@ void setup() {
   soundBegin();
   displayBegin();
   touchBegin();
+  // Network first: ArduinoOTA and the pull OTA (network task) then work even if the
+  // touch calibration below never completes.
+  queueBegin();
+  netBegin();
+  Serial.printf("kiosk %s, host %s\n", FW_VERSION, netHostname().c_str());
 
   // Calibrate on first boot, or when the screen is held during start-up.
   tft.fillScreen(TFT_BLACK);
@@ -38,8 +43,6 @@ void setup() {
   }
   if (!touchCalibrated() || (held && millis() - held > 1000)) touchCalibrate();
 
-  queueBegin();
-  netBegin();
   uiBegin();
 }
 
