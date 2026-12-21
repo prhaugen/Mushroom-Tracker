@@ -3997,7 +3997,8 @@ UNKNOWN_SENSOR = 'unknown'   # B-023: sensor_key for a reading with no sensor id
 # B-023 (Paul, 2026-12-20): an incubation chamber alerts only this far outside
 # the colonizing temperature range of its blocks (70-75 F alerts below 68 or
 # above 77). Incubation chambers only; fruiting ranges get no margin.
-INCUBATION_TEMP_MARGIN_F = 2.0
+# B-031: defined in env_window, shared with the morning briefing.
+from env_window import INCUBATION_TEMP_MARGIN_F   # noqa: E402
 
 # (parameter, timeline key, unit, margin) checked per chamber kind. An incubation
 # chamber uses the species' colonizing range; species data has a colonizing

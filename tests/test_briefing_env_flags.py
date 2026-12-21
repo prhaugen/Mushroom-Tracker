@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 from tests.helpers import init_temp_db
 
@@ -158,6 +159,105 @@ class TestBriefingFlags(BriefingFlagBase):
         for m in range(180, -1, -10):
             self.add(m, hum=100.0)          # saturated / failed sensor, not "high"
         self.assertEqual(self.hum_flags(), [])
+
+
+COL_TEMP_LO, COL_TEMP_HI = AGENT._batch_guardrails("colonizing", SPECIES)[0]
+MARGIN = env_window.INCUBATION_TEMP_MARGIN_F
+
+
+class TestIncubationChamberFlags(BriefingFlagBase):
+    """B-031: a block in an incubation chamber is flagged on temperature only,
+    against the colonizing range widened by INCUBATION_TEMP_MARGIN_F (as the
+    alerts, B-023). Fruiting-chamber blocks keep humidity flags."""
+
+    def setUp(self):
+        super().setUp()
+        conn = sqlite3.connect(self.db)
+        conn.execute("INSERT INTO chambers (id, name, chamber_type) "
+                     "VALUES (2, 'Test Incubator', 'Incubation')")
+        cur = conn.execute("INSERT INTO batches (label, species, status, chamber_id, "
+                           "colonization_chamber_id) VALUES ('T-002', ?, 'colonizing', NULL, 2)",
+                           (SPECIES,))
+        self.inc_bid = cur.lastrowid
+        conn.commit()
+        conn.close()
+
+    def add_inc(self, minutes_ago, temp, hum):
+        ts = (self.now - timedelta(minutes=minutes_ago)).strftime(FMT)
+        conn = sqlite3.connect(self.db)
+        conn.execute("INSERT INTO environment_logs (chamber_id, logged_at, temp_f, humidity_rh, "
+                     "sensor_key) VALUES (2, ?, ?, ?, 'test-sensor-inc')", (ts, temp, hum))
+        conn.commit()
+        conn.close()
+
+    def snapshot_flags(self):
+        """env_flags through get_snapshot, so the incubation flag comes from the
+        batch's real location (colonization_chamber_id) and chamber_type."""
+        conn = sqlite3.connect(self.db)
+        conn.row_factory = sqlite3.Row
+        try:
+            with mock.patch.object(AGENT._mt, "DB_PATH", self.db):
+                return AGENT.get_snapshot(conn)["env_flags"]
+        finally:
+            conn.close()
+
+    def inc_flags(self):
+        return [f for f in self.snapshot_flags() if f["batch_id"] == self.inc_bid]
+
+    def test_margin_is_shared_with_alerts(self):
+        self.assertEqual(MARGIN, 2.0)
+        self.assertIs(AGENT.INCUBATION_TEMP_MARGIN_F, env_window.INCUBATION_TEMP_MARGIN_F)
+
+    def test_low_humidity_in_incubation_is_not_flagged(self):
+        mid = (COL_TEMP_LO + COL_TEMP_HI) / 2
+        for m in range(240, -1, -10):
+            self.add_inc(m, temp=mid, hum=39.7)
+        self.assertEqual(self.inc_flags(), [])
+
+    def test_temp_below_widened_range_is_flagged(self):
+        for m in range(180, -1, -10):
+            self.add_inc(m, temp=COL_TEMP_LO - MARGIN - 1, hum=39.7)
+        flags = self.inc_flags()
+        self.assertEqual(len(flags), 1, flags)
+        f = flags[0]
+        self.assertEqual(f["parameter"], "temp_f")
+        self.assertEqual(f["observed"], COL_TEMP_LO - MARGIN - 1)
+        self.assertEqual(f["expected_range"],
+                         f"{COL_TEMP_LO - MARGIN}–{COL_TEMP_HI + MARGIN}")
+        self.assertEqual(f["sensor_key"], "test-sensor-inc")
+
+    def test_temp_just_below_lo_within_margin_is_not_flagged(self):
+        for m in range(180, -1, -10):
+            self.add_inc(m, temp=COL_TEMP_LO - MARGIN / 2, hum=39.7)
+        self.assertEqual(self.inc_flags(), [])
+
+    def test_temp_above_widened_range_is_flagged(self):
+        for m in range(180, -1, -10):
+            self.add_inc(m, temp=COL_TEMP_HI + MARGIN + 1, hum=39.7)
+        self.assertEqual([f["parameter"] for f in self.inc_flags()], ["temp_f"])
+
+    def test_fruiting_chamber_block_still_gets_humidity_flags(self):
+        for m in range(180, -1, -10):
+            self.add(m, hum=HUM_LO - 10)                      # fruiting tent, dry
+            self.add_inc(m, temp=(COL_TEMP_LO + COL_TEMP_HI) / 2, hum=HUM_LO - 10)
+        flags = self.snapshot_flags()
+        self.assertEqual([(f["batch_id"], f["parameter"]) for f in flags],
+                         [(self.bid, "humidity_rh")])
+
+    def test_model_gets_current_flag_rule(self):
+        conn = sqlite3.connect(self.db)
+        conn.row_factory = sqlite3.Row
+        try:
+            with mock.patch.object(AGENT._mt, "DB_PATH", self.db):
+                g = AGENT.get_snapshot(conn)["goals_and_thresholds"]
+        finally:
+            conn.close()
+        self.assertIn("90-minute window", g["env_flag_rule"])
+        self.assertIn("incubation chamber", g["env_flag_rule"])
+        for phase in g["env_guardrails"].values():
+            self.assertNotIn("consecutive_hours_to_flag", phase)
+        self.assertNotIn("4 hours", AGENT.SYSTEM_PROMPT)
+        self.assertIn("90-minute window", AGENT.SYSTEM_PROMPT)
 
 
 class TestFailedSpans(unittest.TestCase):

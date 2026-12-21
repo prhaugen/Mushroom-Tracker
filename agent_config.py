@@ -4,6 +4,7 @@ flush degradation thresholds.
 
 All temporal values in days. Temperatures in Fahrenheit. Humidity in % RH.
 """
+from env_window import ALERT_WINDOW_MIN, INCUBATION_TEMP_MARGIN_F   # B-031: DB-free
 
 SPECIES_TIMELINES = {
     "blue oyster": {
@@ -255,6 +256,19 @@ DEFAULT_TIMELINE = {
     "fruiting_humidity_rh": (85, 95),
     "fruiting_co2_ppm":     (400, 800),
 }
+
+# How env flags are raised (B-030, B-031); sent to the model with the guardrails.
+# consecutive_hours_to_flag below no longer drives any flag: _batch_guardrails
+# still returns it, so it stays here, but it is left out of the model's copy.
+ENV_FLAG_RULE = (
+    f"A flag means one sensor's full {ALERT_WINDOW_MIN}-minute window of readings was entirely "
+    "out of range (all below the low end or all above the high end); "
+    "duration_hours is how long that lasted. Normal control swings that come "
+    "back into range are not flagged. A block in an incubation chamber is "
+    f"checked on temperature only, against its colonizing range widened by "
+    f"{INCUBATION_TEMP_MARGIN_F:g} F; "
+    "humidity and CO2 there are not flagged."
+)
 
 ENV_GUARDRAILS = {
     "colonizing": {

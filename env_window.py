@@ -21,6 +21,12 @@ HUMIDITY_IMPOSSIBLE_HI = 100.0  # humidity at or above this is impossible (once 
 TEMP_PLAUSIBLE_LO_F = 20.0      # temperature outside this range is impossible
 TEMP_PLAUSIBLE_HI_F = 120.0
 
+# B-023 (Paul, 2026-12-20): an incubation chamber is checked on temperature
+# only, against its blocks' colonizing range widened by this margin (70-75 F
+# flags below 68 or above 77). Fruiting ranges get no margin. Shared by the
+# alerts (mushroom_app) and the briefing (mushroom_agent, B-031).
+INCUBATION_TEMP_MARGIN_F = 2.0
+
 
 def plausible(param, value) -> bool:
     """False for a value the range and stuck checks must not judge.

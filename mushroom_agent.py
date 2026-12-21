@@ -44,12 +44,13 @@ GEMINI_MODEL = "gemini-2.5-flash"
 
 import mushroom_tracker as _mt
 from agent_config import (
-    DEFAULT_TIMELINE, ENV_GUARDRAILS, FLUSH_DEGRADATION,
+    DEFAULT_TIMELINE, ENV_FLAG_RULE, ENV_GUARDRAILS, FLUSH_DEGRADATION,
     MIN_HISTORY_BATCHES, SPECIES_TIMELINES,
 )
 from species_targets import match_name as _match_name, normalized_keys as _normalized_keys
 from env_window import (ALERT_WINDOW_MIN, failed_spans as _failed_spans,   # B-030
-                        parse_ts as _parse_ts, plausible as _plausible)
+                        parse_ts as _parse_ts, plausible as _plausible,
+                        INCUBATION_TEMP_MARGIN_F)                          # B-031
 from species_targets import (timeline_index as _timeline_index,   # B-017
                              species_ranges as _species_ranges,
                              species_db_rows as _species_db_rows)
@@ -114,7 +115,9 @@ during inoculation or spawn work, or an environmental condition that will \
 cause irreversible loss within hours; \
 "warning": a hygiene deviation during fruiting-only handling (e.g. forgot to \
 wash hands before touching a fruiting block), an environmental parameter \
-out of range for less than 4 hours, or a timing concern that is approaching \
+flag in env_flags (a flag means one sensor's full 90-minute window was \
+entirely out of range; duration_hours says how long; an incubation chamber \
+is checked on temperature only), or a timing concern that is approaching \
 but not yet overdue; \
 "info": observations worth tracking that carry low near-term risk — minor \
 deviations self-corrected by the grower, early timing flags with days of \
@@ -420,7 +423,11 @@ _PLAUSIBLE_PARAM = {'temp_f': 'temp', 'humidity_rh': 'humidity', 'co2_ppm': 'co2
 
 def _get_env_summary(conn, batch_info_map: dict):
     """
-    batch_info_map: {batch_id: {'chamber_id': int, 'status': str, 'species': str}}
+    batch_info_map: {batch_id: {'chamber_id': int, 'status': str, 'species': str,
+                                'in_chamber': bool, 'incubation': bool}}
+    'incubation' (B-031) is True when the batch's location is an incubation
+    chamber: then only temperature is flagged, against the colonizing range
+    widened by INCUBATION_TEMP_MARGIN_F.
 
     Includes chamber-level rows (batch_id IS NULL) from sensor imports and
     attributes them to every active batch sharing that chamber.
@@ -513,14 +520,22 @@ def _get_env_summary(conn, batch_info_map: dict):
         species     = info.get('species') or ''
         in_chamber  = info.get('in_chamber', False)
 
-        # B-030: min_hours (consecutive_hours_to_flag) no longer drives flags
-        temp_range, hum_range, co2_range, _min_hours = _batch_guardrails(
-            status, species, in_chamber, sp_rows
-        )
-
-        param_ranges = {'temp_f': temp_range, 'humidity_rh': hum_range}
-        if co2_range:
-            param_ranges['co2_ppm'] = co2_range
+        if info.get('incubation'):
+            # B-031: as the alerts (B-023): an incubation chamber is checked on
+            # temperature only (colonization in sealed bags is humidity-insensitive,
+            # no colonizing CO2 range), against the colonizing range widened by
+            # INCUBATION_TEMP_MARGIN_F, whatever the status label says.
+            lo, hi = _batch_guardrails('colonizing', species, False, sp_rows)[0]
+            param_ranges = {'temp_f': (lo - INCUBATION_TEMP_MARGIN_F,
+                                       hi + INCUBATION_TEMP_MARGIN_F)}
+        else:
+            # B-030: min_hours (consecutive_hours_to_flag) no longer drives flags
+            temp_range, hum_range, co2_range, _min_hours = _batch_guardrails(
+                status, species, in_chamber, sp_rows
+            )
+            param_ranges = {'temp_f': temp_range, 'humidity_rh': hum_range}
+            if co2_range:
+                param_ranges['co2_ppm'] = co2_range
 
         # B-030: one sensor at a time; rows without a sensor_key are not flagged
         by_sensor: dict = {}
@@ -797,6 +812,7 @@ def get_snapshot(conn) -> dict:
             'species':           b.get('species', ''),
             'sourced_block':     bool(b.get('sourced_block')),
             'in_chamber':        _in_fruiting_chamber(b.get('status')),  # B-010
+            'incubation':        _mt.is_incubation(b),   # B-031: location is an incubation chamber
         }
         for b in active_batches
     }
@@ -854,7 +870,11 @@ def get_snapshot(conn) -> dict:
             'species_timelines':    {k: v for k, v in _SPECIES_TIMELINES_N.items()
                                      if k in matched_keys},
             'default_timeline':     DEFAULT_TIMELINE,
-            'env_guardrails':       ENV_GUARDRAILS,
+            # B-031: consecutive_hours_to_flag no longer drives flags; the rule is env_flag_rule
+            'env_guardrails':       {phase: {k: v for k, v in g.items()
+                                             if k != 'consecutive_hours_to_flag'}
+                                     for phase, g in ENV_GUARDRAILS.items()},
+            'env_flag_rule':        ENV_FLAG_RULE,
             'flush_degradation':    FLUSH_DEGRADATION,
             'min_history_batches':  MIN_HISTORY_BATCHES,
         },
