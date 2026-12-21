@@ -48,6 +48,8 @@ from agent_config import (
     MIN_HISTORY_BATCHES, SPECIES_TIMELINES,
 )
 from species_targets import match_name as _match_name, normalized_keys as _normalized_keys
+from env_window import (ALERT_WINDOW_MIN, failed_spans as _failed_spans,   # B-030
+                        parse_ts as _parse_ts, plausible as _plausible)
 from species_targets import (timeline_index as _timeline_index,   # B-017
                              species_ranges as _species_ranges,
                              species_db_rows as _species_db_rows)
@@ -413,6 +415,9 @@ def _get_cold_shocks(conn, batch_ids: list) -> dict:
     return result
 
 
+_PLAUSIBLE_PARAM = {'temp_f': 'temp', 'humidity_rh': 'humidity', 'co2_ppm': 'co2'}
+
+
 def _get_env_summary(conn, batch_info_map: dict):
     """
     batch_info_map: {batch_id: {'chamber_id': int, 'status': str, 'species': str}}
@@ -420,6 +425,13 @@ def _get_env_summary(conn, batch_info_map: dict):
     Includes chamber-level rows (batch_id IS NULL) from sensor imports and
     attributes them to every active batch sharing that chamber.
     Flags use each batch's actual status and species-specific thresholds.
+
+    B-030: flags follow the alert rule (env_window, B-029). Readings are
+    grouped per (batch, sensor_key); a flag is a span in which a full rolling
+    ALERT_WINDOW_MIN window of one sensor was entirely out of range (max < lo
+    or min > hi), with its duration and most extreme reading. Rows without a
+    sensor_key (manual entries, CSV imports, legacy rows) count in the
+    summaries but never raise a flag. Impossible values are not judged.
     """
     if not batch_info_map:
         return {}, []
@@ -443,7 +455,7 @@ def _get_env_summary(conn, batch_info_map: dict):
     if chamber_ids:
         ph_c = ','.join('?' * len(chamber_ids))
         detail_rows = conn.execute(f"""
-            SELECT batch_id, chamber_id, logged_at, temp_f, humidity_rh, co2_ppm
+            SELECT batch_id, chamber_id, logged_at, temp_f, humidity_rh, co2_ppm, sensor_key
             FROM environment_logs
             WHERE (
                 (batch_id IN ({ph_b}))
@@ -454,7 +466,7 @@ def _get_env_summary(conn, batch_info_map: dict):
         """, batch_ids + chamber_ids + [cutoff_24h]).fetchall()
     else:
         detail_rows = conn.execute(f"""
-            SELECT batch_id, chamber_id, logged_at, temp_f, humidity_rh, co2_ppm
+            SELECT batch_id, chamber_id, logged_at, temp_f, humidity_rh, co2_ppm, sensor_key
             FROM environment_logs
             WHERE batch_id IN ({ph_b})
               AND logged_at >= ?
@@ -501,7 +513,8 @@ def _get_env_summary(conn, batch_info_map: dict):
         species     = info.get('species') or ''
         in_chamber  = info.get('in_chamber', False)
 
-        temp_range, hum_range, co2_range, min_hours = _batch_guardrails(
+        # B-030: min_hours (consecutive_hours_to_flag) no longer drives flags
+        temp_range, hum_range, co2_range, _min_hours = _batch_guardrails(
             status, species, in_chamber, sp_rows
         )
 
@@ -509,54 +522,32 @@ def _get_env_summary(conn, batch_info_map: dict):
         if co2_range:
             param_ranges['co2_ppm'] = co2_range
 
-        for param, (lo, hi) in param_ranges.items():
-            streak_start_time = None
-            streak_last_val   = None
+        # B-030: one sensor at a time; rows without a sensor_key are not flagged
+        by_sensor: dict = {}
+        for r in readings:
+            key = r.get('sensor_key')
+            if key in (None, ''):
+                continue
+            ts = _parse_ts(r['logged_at'])
+            if ts is not None:
+                by_sensor.setdefault(str(key), []).append((ts, r))
 
-            for reading in readings:
-                val = reading.get(param)
-                if val is None:
-                    streak_start_time = None
-                    continue
-                out_of_range = val < lo or val > hi
-                if out_of_range:
-                    if streak_start_time is None:
-                        streak_start_time = reading['logged_at']
-                    streak_last_val = val
-                else:
-                    if streak_start_time is not None:
-                        try:
-                            t1 = datetime.strptime(streak_start_time[:19], "%Y-%m-%d %H:%M:%S")
-                            t2 = datetime.strptime(reading['logged_at'][:19], "%Y-%m-%d %H:%M:%S")
-                            hours = (t2 - t1).total_seconds() / 3600
-                            if hours >= min_hours:
-                                flags.append({
-                                    'batch_id':       batch_id,
-                                    'parameter':      param,
-                                    'observed':       streak_last_val,
-                                    'expected_range': f"{lo}–{hi}",
-                                    'duration_hours': round(hours, 1),
-                                })
-                        except Exception:
-                            pass
-                    streak_start_time = None
-                    streak_last_val   = None
-
-            # streak extends to end of window
-            if streak_start_time is not None:
-                try:
-                    t1 = datetime.strptime(streak_start_time[:19], "%Y-%m-%d %H:%M:%S")
-                    hours = (datetime.now() - t1).total_seconds() / 3600
-                    if hours >= min_hours:
-                        flags.append({
-                            'batch_id':       batch_id,
-                            'parameter':      param,
-                            'observed':       streak_last_val,
-                            'expected_range': f"{lo}–{hi}",
-                            'duration_hours': round(hours, 1),
-                        })
-                except Exception:
-                    pass
+        for sensor_key in sorted(by_sensor):
+            rows = by_sensor[sensor_key]
+            for param, (lo, hi) in param_ranges.items():
+                app_param = _PLAUSIBLE_PARAM[param]
+                pts = [(ts, float(r[param])) for ts, r in rows
+                       if r.get(param) is not None and _plausible(app_param, float(r[param]))]
+                for span in _failed_spans(pts, lo, hi, ALERT_WINDOW_MIN):
+                    hours = (span['end'] - span['start']).total_seconds() / 3600
+                    flags.append({
+                        'batch_id':       batch_id,
+                        'parameter':      param,
+                        'observed':       round(span['extreme'], 1),
+                        'expected_range': f"{lo}–{hi}",
+                        'duration_hours': round(hours, 1),
+                        'sensor_key':     sensor_key,
+                    })
 
     return summaries, flags
 

@@ -22,7 +22,7 @@ from tests.helpers import ROOT, init_temp_db
 import mushroom_tracker
 
 # Every module mushroom_app pulls in at module level, plus the app itself.
-MODULES = ["mushroom_tracker", "species_targets", "agent_config", "roadmap_gates",
+MODULES = ["mushroom_tracker", "env_window", "species_targets", "agent_config", "roadmap_gates",
            "quick_entry", "labels", "qr_encode", "mushroom_agent", "mushroom_app"]
 
 

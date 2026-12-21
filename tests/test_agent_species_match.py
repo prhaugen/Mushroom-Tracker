@@ -80,11 +80,12 @@ class SnapshotBase(unittest.TestCase):
                 "VALUES (?, ?, 'fruiting', 901, ?)", (label, species, start))
             ids[label] = cur.lastrowid
         # 70 F for the last 5 hours: inside DEFAULT / ENV_GUARDRAILS, outside pioppino 55-65.
-        for h in range(5, -1, -1):
-            # local time, as the agent compares streak ends with datetime.now()
-            ts = (datetime.now() - timedelta(hours=h)).strftime("%Y-%m-%d %H:%M:%S")
+        # B-030: flags need one sensor's polls (sensor_key, every 10 min) filling the window.
+        for m in range(300, -1, -10):
+            # local time, as stored by the poll
+            ts = (datetime.now() - timedelta(minutes=m)).strftime("%Y-%m-%d %H:%M:%S")
             conn.execute("INSERT INTO environment_logs (chamber_id, logged_at, temp_f, humidity_rh, "
-                         "co2_ppm) VALUES (901, ?, 70, 92, 800)", (ts,))
+                         "co2_ppm, sensor_key) VALUES (901, ?, 70, 92, 800, 'test-sensor-1')", (ts,))
         conn.commit()
         conn.close()
         self.ids = ids

@@ -4023,20 +4023,19 @@ _COLONIZING_CHECKS = (('temp', 'colonization_temp_f', '°F', INCUBATION_TEMP_MAR
 # Each check alerts once; after alerting it must stay clear for
 # ALERT_CLEAR_HOLD_MIN before it can alert again, so a value flipping in and
 # out of a condition alerts once. One sensor gets at most one message per poll.
-ALERT_POLL_MIN = 10             # Govee poll interval (mushroom_agent _govee_job)
-ALERT_WINDOW_MIN = 90           # check 1 window
+# B-030: the window rule and plausibility limits live in env_window, shared
+# with the morning briefing (mushroom_agent).
+from env_window import (ALERT_POLL_MIN, ALERT_WINDOW_MIN,          # noqa: E402
+                        WINDOW_MIN_FILL, WINDOW_EDGE_SLACK_MIN,
+                        HUMIDITY_IMPOSSIBLE_LO, HUMIDITY_IMPOSSIBLE_HI,
+                        TEMP_PLAUSIBLE_LO_F, TEMP_PLAUSIBLE_HI_F,
+                        plausible as _plausible, window_full as _window_full)
 SENSOR_QUIET_MIN = 30           # check 2
 SENSOR_STUCK_MIN = 120          # check 3
-WINDOW_MIN_FILL = 0.7           # a window needs this share of its expected polls...
-WINDOW_EDGE_SLACK_MIN = 5       # ...and its oldest reading within this of window - 1 poll
 POLL_GAP_RESET_MIN = 2 * ALERT_POLL_MIN + 5   # a longer gap between polls = poller was down
 ALERT_CLEAR_HOLD_MIN = 30       # an alerted check re-arms only after this long clear
-HUMIDITY_IMPOSSIBLE_LO = 0.0    # humidity at or below this is impossible (one reading)
-HUMIDITY_IMPOSSIBLE_HI = 100.0  # humidity at or above this is impossible...
-HUMIDITY_SATURATED_MIN = 20     # ...once it has lasted this long (consecutive polls)
+HUMIDITY_SATURATED_MIN = 20     # RH at 100 is impossible once it lasts this long (consecutive polls)
 HUMIDITY_SATURATED_POLLS = HUMIDITY_SATURATED_MIN // ALERT_POLL_MIN
-TEMP_PLAUSIBLE_LO_F = 20.0      # temperature outside this range is impossible
-TEMP_PLAUSIBLE_HI_F = 120.0
 POLLER_DOWN_MIN = 30            # summary: no successful poll for this long
 WATCHDOG_INTERVAL_SEC = 60      # how often the watchdog thread looks
 
@@ -4044,16 +4043,6 @@ _TS_FMT = '%Y-%m-%d %H:%M:%S'
 _PARAM_NAMES = {'temp': 'Temperature', 'humidity': 'Humidity', 'co2': 'CO2'}
 _PARAM_UNITS = {'temp': '°F', 'humidity': '%', 'co2': ' ppm'}
 _PARAM_COLUMNS = (('temp', 'temp_f'), ('humidity', 'humidity_rh'), ('co2', 'co2_ppm'))
-
-
-def _plausible(param, value) -> bool:
-    """False for a value the range and stuck checks must not judge (check 3).
-    100 % RH is left out too: a saturated sensor does not measure."""
-    if param == 'humidity':
-        return HUMIDITY_IMPOSSIBLE_LO < value < HUMIDITY_IMPOSSIBLE_HI
-    if param == 'temp':
-        return TEMP_PLAUSIBLE_LO_F <= value <= TEMP_PLAUSIBLE_HI_F
-    return True
 
 
 def _storable(param, value) -> bool:
@@ -4177,20 +4166,6 @@ def _sensor_readings(conn, chamber_id, sensor_key, now, minutes):
             if v is not None and _plausible(param, float(v)):
                 out[param].append((ts, float(v)))
     return out
-
-
-def _window_full(points, now, minutes):
-    """(full, detail): enough readings to cover the window (B-029).
-
-    Needs WINDOW_MIN_FILL of the expected polls and an oldest reading at least
-    (window - one poll - WINDOW_EDGE_SLACK_MIN) old: at a 10-min poll a 90-min
-    window holds readings 0..80 min old."""
-    need = -(-int(WINDOW_MIN_FILL * minutes * 10) // (ALERT_POLL_MIN * 10))   # ceil
-    span_need = minutes - ALERT_POLL_MIN - WINDOW_EDGE_SLACK_MIN
-    span = int((now - min(t for t, _ in points)).total_seconds() // 60) if points else 0
-    full = len(points) >= need and span >= span_need
-    return full, (f"{len(points)} readings over {span} min"
-                  + ("" if full else f" (needs {need} over {span_need})"))
 
 
 def _check_env_alerts(conn, chamber_id: int, temp_f, humidity_rh, co2_ppm=None,
