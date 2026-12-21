@@ -33,7 +33,7 @@ try:
 except ImportError:
     RICH = False
 
-SCHEMA_VERSION = "6"  # 3: entry_log, batches.wet_weight_g (B-005); 4: batches.colonization_target_temp_f, targets_source (B-008); 5: chambers.retired_at (B-009); 6: env_alert_sensor_state (B-023)
+SCHEMA_VERSION = "7"  # 3: entry_log, batches.wet_weight_g (B-005); 4: batches.colonization_target_temp_f, targets_source (B-008); 5: chambers.retired_at (B-009); 6: env_alert_sensor_state (B-023); 7: environment_logs.sensor_key, env_alert_sensor_state.detail (B-029)
 STATUSES    = ["colonizing","colonized","pinning","fruiting","resting","done","contaminated","aborted"]
 LIFECYCLE   = ["colonizing","colonized","pinning","fruiting","resting"]
 SPAWN_TYPES = ["grain","sawdust","plug","liquid_culture","agar","other"]
@@ -493,9 +493,13 @@ def init_db():
         "light_hours": "REAL",
         "misting_count": "INTEGER",
         "shelf": "INTEGER",
+        "sensor_key": "TEXT",   # schema 7 (B-029): govee_devices.device_id of a polled reading
     }.items():
         if col not in existing:
             c.execute(f"ALTER TABLE environment_logs ADD COLUMN {col} {typedef}")
+    # B-029: the alert window reads one sensor's recent readings
+    c.execute("CREATE INDEX IF NOT EXISTS idx_env_logs_sensor "
+              "ON environment_logs (sensor_key, logged_at)")
 
     # Non-destructive column additions for sales
     existing_s = {r[1] for r in c.execute("PRAGMA table_info(sales)")}
@@ -928,6 +932,37 @@ def init_db():
             WHERE g.enabled = 1 AND COALESCE(g.is_ambient, 0) = 0
               AND g.last_synced IS NOT NULL
               AND (COALESCE(a.streak, 0) > 0 OR COALESCE(a.alerted, 0) = 1)""")
+
+    # Schema 7 (B-029): alerts look for a failed sensor or hardware, not for
+    # control swings. Three checks per sensor replace the 3-readings streak:
+    # out of range for a whole window, sensor quiet, sensor stuck or impossible.
+    # environment_logs.sensor_key (added above) ties a polled reading to its
+    # Govee device, so the window holds that sensor's readings only (manual
+    # entries and CSV imports keep NULL; an impossible value is stored as NULL
+    # with the raw value in notes). env_alert_sensor_state.detail holds the
+    # text the alert settings page shows for each check; clear_since is when an
+    # alerted check last turned clear (it re-arms after a hold). The check is in
+    # the parameter column: 'temp' / 'humidity' / 'co2' (window range),
+    # 'stuck:<param>', 'impossible:<param>' and 'quiet'.
+    #
+    # Undo (back to schema 6): stop the app; while still on this code, apply a
+    # change set that upserts _meta {key: schema_version, value: "6"} and
+    # deletes every env_alert_sensor_state row (one delete op, all: true,
+    # expect_rows from a dry run), so the B-023 code starts from clean
+    # streaks and never shows the new check rows; git revert the B-029
+    # commit; restart. The sensor_key, detail and clear_since columns and
+    # idx_env_logs_sensor stay (old code never reads or writes them).
+    existing_as = {r[1] for r in c.execute("PRAGMA table_info(env_alert_sensor_state)")}
+    if "detail" not in existing_as:
+        c.execute("ALTER TABLE env_alert_sensor_state ADD COLUMN detail TEXT")
+    if "clear_since" not in existing_as:
+        c.execute("ALTER TABLE env_alert_sensor_state ADD COLUMN clear_since TEXT")
+    # Upgrading from schema <= 6: streak and alerted meant "3 readings in a
+    # row" there; under the new checks they start clean, so a real ongoing
+    # failure alerts once under the new rules. Runs once (version gate).
+    if _v is None or (_v[0].isdigit() and int(_v[0]) < 7):
+        c.execute("UPDATE env_alert_sensor_state SET streak=0, alerted=0 "
+                  "WHERE COALESCE(streak, 0) <> 0 OR COALESCE(alerted, 0) <> 0")
 
     # Seed roadmap milestones only on a fresh install. Once _meta has
     # 'roadmap_seeded', never re-seed, even if the table is emptied. A DB that

@@ -215,14 +215,24 @@ class AppFallbackBase(QuickEntryBase):
         return c
 
     def check_alert(self, temp_f, humidity_rh=90.0):
+        """B-029: a full 90-min window of this reading (one day later each call,
+        so windows never mix), then the check; returns the range rows."""
+        from datetime import datetime as _dt, timedelta as _td
+        self._day = getattr(self, "_day", 0) + 1
+        now = _dt(2026, 1, 1, 12, 0, 0) + _td(days=self._day)
         conn = self.conn()
+        conn.executemany(
+            "INSERT INTO environment_logs (chamber_id, logged_at, temp_f, humidity_rh) VALUES (1,?,?,?)",
+            [((now - _td(minutes=m)).strftime("%Y-%m-%d %H:%M:%S"), temp_f, humidity_rh)
+             for m in range(80, -1, -10)])
         with mock.patch.object(mushroom_app, "_get_app_setting", return_value="1"), \
              mock.patch.object(mushroom_app, "_send_ntfy_alert"), \
              mock.patch.object(mushroom_app, "_send_alert_email"):
-            mushroom_app._check_env_alerts(conn, 1, temp_f, humidity_rh)
+            mushroom_app._check_env_alerts(conn, 1, temp_f, humidity_rh, now=now)
         conn.commit()                 # B-023: the caller commits, then sends
         return {r[0]: r[1:] for r in query(
-            self.db, "SELECT parameter, streak, range_lo, range_hi FROM env_alert_sensor_state")}
+            self.db, "SELECT parameter, streak, range_lo, range_hi FROM env_alert_sensor_state "
+                     "WHERE parameter IN ('temp', 'humidity', 'co2')")}
 
 
 class TestAlerts(AppFallbackBase):

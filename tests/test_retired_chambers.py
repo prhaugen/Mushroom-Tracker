@@ -41,14 +41,14 @@ class TestSchema5(QuickEntryBase):
         self.assertNotIn("retired_at", self.chamber_cols())
         before = query(self.db, "SELECT * FROM chambers ORDER BY id")
         init_temp_db(self.db)
-        self.assertEqual(mushroom_tracker.SCHEMA_VERSION, "6")
-        self.assertEqual(self.version(), "6")
+        self.assertEqual(mushroom_tracker.SCHEMA_VERSION, "7")
+        self.assertEqual(self.version(), "7")
         self.assertEqual(self.chamber_cols()[-1], "retired_at")
         after = query(self.db, "SELECT * FROM chambers ORDER BY id")
         self.assertEqual([r[:-1] for r in after], before)
         self.assertEqual([r[-1] for r in after], [None, None])   # existing chambers stay active
         init_temp_db(self.db)                                   # second run changes nothing
-        self.assertEqual(self.version(), "6")
+        self.assertEqual(self.version(), "7")
         self.assertEqual(query(self.db, "SELECT * FROM chambers ORDER BY id"), after)
         self.assertEqual(self.chamber_cols().count("retired_at"), 1)
 
@@ -220,7 +220,7 @@ class TestRetireChangeset(QuickEntryBase):
         import apply_changeset
         cs = {"id": "test-retire", "approval": "A-9999", "author": "test",
               "created": "2026-01-01", "description": "made-up retire",
-              "schema_version": "6",
+              "schema_version": "7",
               "ops": [{"op": "update", "table": "chambers", "where": {"id": 1},
                        "values": {"retired_at": "2026-01-15"}, "expect_rows": 1}]}
         path = self.db.parent / "cs.yaml"

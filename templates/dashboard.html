@@ -55,12 +55,12 @@
   <div class="env-strip">
     <div class="env-gauges">
       <div class="env-val-card {{ 'env-ok' if temp_ok else 'env-warn' }}">
-        <div class="env-big">{{ "%.1f"|format(latest_env.temp_f) }}<span class="env-unit">F</span></div>
+        <div class="env-big">{{ "%.1f"|format(latest_env.temp_f) if latest_env.temp_f is not none else "—" }}<span class="env-unit">F</span></div>
         <div class="env-lbl">Temperature</div>
         <div class="env-status">{{ "In range" if temp_ok else "Check temp" }}</div>
       </div>
       <div class="env-val-card {{ 'env-ok' if hum_ok else 'env-bad' }}">
-        <div class="env-big">{{ "%.0f"|format(latest_env.humidity_rh) }}<span class="env-unit">%</span></div>
+        <div class="env-big">{{ "%.0f"|format(latest_env.humidity_rh) if latest_env.humidity_rh is not none else "—" }}<span class="env-unit">%</span></div>
         <div class="env-lbl">Humidity RH</div>
         <div class="env-status">{{ "No target" if chamber.target_humidity_rh is none else ("In range" if hum_ok else "Too low!") }}</div>
       </div>

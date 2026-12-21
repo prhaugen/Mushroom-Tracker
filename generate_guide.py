@@ -2283,24 +2283,37 @@ def build(toc=None, target=None):
         h1("14. Environment Alerts"),
         rule(),
         p("The <b>Alerts</b> page (bell icon in the nav bar) configures push notifications "
-          "and email alerts when a chamber's environment goes out of range for a sustained period. "
+          "and email alerts when a sensor or other hardware looks failed: a chamber out of "
+          "range for a whole 90 minutes, a sensor that stops reporting, or a sensor that is stuck. "
+          "Normal control swings (a humidifier cycling) do not alert. "
           "Alerts are evaluated after every Govee sensor sync (~10 minutes)."),
         sp(10),
         h2("14.1  How It Works"),
         *bullet([
-            "Each new reading is compared against the fruiting temperature, humidity and CO2 "
-            "range of every open block whose <b>fruiting chamber</b> is that chamber. "
-            "The range comes from the block's species, matched the same way as everywhere "
-            "else in the app.",
-            "Colonizing blocks in the incubation room have no fruiting chamber yet, so the "
-            "incubation chamber raises no fruiting alerts. Retired chambers raise none either.",
-            "If a reading is out of range, a <b>streak counter</b> for that parameter increments.",
-            "When the streak reaches <b>3 consecutive out-of-range readings for that chamber "
-            "(about 30 minutes at the 10-minute poll)</b>, "
-            "one alert is fired — both a push notification and an email.",
-            "The alert is not repeated while the chamber stays out of range. "
-            "Once the reading recovers, the streak and alert flag reset automatically, "
-            "so a new alert can fire if the chamber goes out of range again.",
+            "Readings are compared against the fruiting temperature, humidity and CO2 "
+            "range of every open block <b>physically in</b> that chamber; out of range for any "
+            "block counts. The range comes from the block's species, matched the same way as "
+            "everywhere else in the app.",
+            "An incubation chamber uses the colonizing temperature range of its blocks, "
+            "widened by 2 °F. Retired chambers and chambers with no open blocks raise no alerts.",
+            "Each climate sensor is checked on its own, with three failure checks:",
+            "<b>Out of range (window):</b> every reading of that sensor in the last 90 minutes "
+            "is below the range (even the highest) or above it (even the lowest). A humidifier "
+            "that cycles but still reaches the range never alerts. The check waits until about "
+            "90 minutes of readings exist.",
+            "<b>Sensor quiet:</b> no reading for 30 minutes while the app is running. Time the "
+            "app or PC was off does not count.",
+            "<b>Sensor stuck:</b> exactly the same value for 2 hours, or an impossible value "
+            "(humidity at 0, or at 100 % for 20 minutes; temperature below 20 or above 120 °F). "
+            "An impossible reading is kept in the log with its value in the notes, but left out "
+            "of charts and averages.",
+            "<b>No sensors reporting:</b> when no sensor has reported for 30 minutes while the app "
+            "is running (Govee, the network or the poller down), one summary alert is sent "
+            "instead of one per sensor.",
+            "Each check fires one alert — both a push notification and an email — naming the "
+            "chamber, the sensor and the check. Several problems on one sensor at the same sync "
+            "come as one message. An alert is not repeated while the problem lasts; once it "
+            "clears it re-arms after 30 minutes clear, so a value flipping in and out alerts once.",
             "Thresholds use the full species acceptable fruiting range, not the batch "
             "target midpoint, to avoid false positives from normal variation.",
         ]),
@@ -2315,14 +2328,14 @@ def build(toc=None, target=None):
                 ["ntfy Topic",
                  "Free push notification channel. Install the <b>ntfy</b> app (iOS / Android), "
                  "tap + and subscribe to your chosen topic name. "
-                 "Alerts arrive as push notifications within seconds of the streak threshold "
-                 "being crossed. No account, no carrier dependency."],
+                 "Alerts arrive as push notifications within seconds of a check firing. "
+                 "No account, no carrier dependency."],
                 ["Gmail Address",
                  "Email address to receive alert emails. Uses the Gmail SMTP account "
                  "configured via the GMAIL_APP_PASSWORD environment variable. "
                  "The email is sent to and from the same address so it arrives in your inbox."],
                 ["Send Test Notification",
-                 "Fires a sample Lions Mane temperature alert to both configured channels "
+                 "Fires a sample humidity alert to both configured channels "
                  "immediately. Reports success or failure for each channel in the flash message. "
                  "Use this after initial setup and after any settings change to confirm delivery."],
             ],
@@ -2330,10 +2343,11 @@ def build(toc=None, target=None):
         ),
         sp(10),
         h2("14.3  Alert State Table"),
-        p("The bottom of the Alerts page shows the current streak count and alerted status "
-          "for each chamber and parameter. A streak of 0 means the last reading was in range. "
-          "A red streak count means an alert has been sent and the parameter is still out of range. "
-          "This table is useful for diagnosing which chambers triggered alerts and when."),
+        p("The bottom of the Alerts page shows each sensor's checks: ok, waiting for data "
+          "(not enough readings yet), alert sent (the problem is still there), or failing but "
+          "not delivered yet (it retries on the next sync). The details column shows the "
+          "window's lowest and highest reading, the time since the last reading, or how long "
+          "a value has not changed."),
     ]
 
     story.append(PageBreak())

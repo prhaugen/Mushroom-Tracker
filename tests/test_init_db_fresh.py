@@ -1,7 +1,8 @@
 """B-003: init_db() on a brand-new file, on older schemas, and run twice.
 
-tests/schema_v6.json is the schema a migrated DB has at schema 6 (B-023: the
-schema-5 snapshot from master 216ea67 plus env_alert_sensor_state). A fresh
+tests/schema_v7.json is the schema a migrated DB has at schema 7 (B-029: the
+schema-6 snapshot plus environment_logs.sensor_key, its index and
+env_alert_sensor_state.detail; checked against a DB built by d0bf649). A fresh
 init_db() must produce exactly that. When SCHEMA_VERSION goes up, regenerate
 the snapshot with schema_of() from a migrated temp DB and review the diff.
 All data here is made up; every DB lives in a temp dir.
@@ -21,7 +22,7 @@ import mushroom_tracker
 # Reuse the mushroom_app that test_quick_entry imported with the scheduler stubbed.
 from tests.test_quick_entry import mushroom_app
 
-SNAPSHOT = json.loads((ROOT / "tests" / "schema_v6.json").read_text(encoding="utf-8"))
+SNAPSHOT = json.loads((ROOT / "tests" / "schema_v7.json").read_text(encoding="utf-8"))
 
 
 def schema_of(path):
@@ -68,8 +69,8 @@ class FreshInitDbTest(unittest.TestCase):
     def test_missing_file_builds_full_schema(self):
         self.assertFalse(self.db.exists())
         init_temp_db(self.db, seed_species=True)            # the real seed too
-        self.assertEqual(self.version(), "6")
-        self.assertEqual(mushroom_tracker.SCHEMA_VERSION, "6")
+        self.assertEqual(self.version(), "7")
+        self.assertEqual(mushroom_tracker.SCHEMA_VERSION, "7")
         self.assertEqual(schema_of(self.db), SNAPSHOT)
         self.assertEqual(query(self.db, "SELECT COUNT(*) FROM roadmap_milestones")[0][0], 20)
         self.assertGreater(query(self.db, "SELECT COUNT(*) FROM species_db")[0][0], 0)
@@ -79,7 +80,7 @@ class FreshInitDbTest(unittest.TestCase):
     def test_zero_byte_file_builds_full_schema(self):
         self.db.touch()
         init_temp_db(self.db)
-        self.assertEqual(self.version(), "6")
+        self.assertEqual(self.version(), "7")
         self.assertEqual(schema_of(self.db), SNAPSHOT)
 
     def test_second_run_is_a_no_op(self):
@@ -88,21 +89,23 @@ class FreshInitDbTest(unittest.TestCase):
         init_temp_db(self.db, seed_species=True)
         self.assertEqual(contents(self.db), before)
 
-    def test_schema_4_db_upgrades_to_6(self):
+    def test_schema_4_db_upgrades_to_7(self):
         init_temp_db(self.db, seed_species=True)
         self.run_sql("INSERT INTO chambers (id, name) VALUES (1, 'Test Tent')",
                      "ALTER TABLE chambers DROP COLUMN retired_at",
                      "DROP TABLE env_alert_sensor_state",
+                     "DROP INDEX idx_env_logs_sensor",
+                     "ALTER TABLE environment_logs DROP COLUMN sensor_key",
                      "UPDATE _meta SET value='4' WHERE key='schema_version'")
         species = query(self.db, "SELECT * FROM species_db ORDER BY id")
         init_temp_db(self.db, seed_species=True)
-        self.assertEqual(self.version(), "6")
+        self.assertEqual(self.version(), "7")
         self.assertEqual(schema_of(self.db), SNAPSHOT)
         self.assertEqual(query(self.db, "SELECT id, name, retired_at FROM chambers"),
                          [(1, "Test Tent", None)])
         self.assertEqual(query(self.db, "SELECT * FROM species_db ORDER BY id"), species)
 
-    def test_schema_2_db_upgrades_to_6(self):
+    def test_schema_2_db_upgrades_to_7(self):
         init_temp_db(self.db)
         self.run_sql("DROP TABLE entry_log",
                      "ALTER TABLE batches DROP COLUMN wet_weight_g",
@@ -110,9 +113,11 @@ class FreshInitDbTest(unittest.TestCase):
                      "ALTER TABLE batches DROP COLUMN targets_source",
                      "ALTER TABLE chambers DROP COLUMN retired_at",
                      "DROP TABLE env_alert_sensor_state",
+                     "DROP INDEX idx_env_logs_sensor",
+                     "ALTER TABLE environment_logs DROP COLUMN sensor_key",
                      "UPDATE _meta SET value='2' WHERE key='schema_version'")
         init_temp_db(self.db)
-        self.assertEqual(self.version(), "6")
+        self.assertEqual(self.version(), "7")
         self.assertEqual(schema_of(self.db), SNAPSHOT)
 
     def test_db_without_expense_or_species_columns_upgrades(self):
@@ -132,10 +137,10 @@ class FreshInitDbTest(unittest.TestCase):
         init_temp_db(self.db)
         self.run_sql("DELETE FROM _meta WHERE key='schema_version'")
         init_temp_db(self.db)
-        self.assertEqual(self.version(), "6")
-        self.run_sql("UPDATE _meta SET value='7' WHERE key='schema_version'")
-        init_temp_db(self.db)
         self.assertEqual(self.version(), "7")
+        self.run_sql("UPDATE _meta SET value='8' WHERE key='schema_version'")
+        init_temp_db(self.db)
+        self.assertEqual(self.version(), "8")
 
 
 class FreshDbEntryPointsTest(unittest.TestCase):
@@ -156,7 +161,7 @@ class FreshDbEntryPointsTest(unittest.TestCase):
              contextlib.redirect_stdout(io.StringIO()):
             seed_data.main()
         self.assertEqual(query(self.db, "SELECT value FROM _meta WHERE key='schema_version'"),
-                         [("6",)])
+                         [("7",)])
         self.assertEqual(query(self.db, "SELECT COUNT(*) FROM batches")[0][0],
                          len(seed_data.BATCHES))
         self.assertEqual(query(self.db, "SELECT COUNT(*) FROM chambers")[0][0], 1)

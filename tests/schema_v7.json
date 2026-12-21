@@ -152,7 +152,9 @@
    ["last_value", "REAL", 0, null, 0],
    ["range_lo", "REAL", 0, null, 0],
    ["range_hi", "REAL", 0, null, 0],
-   ["updated_at", "TEXT", 0, null, 0]
+   ["updated_at", "TEXT", 0, null, 0],
+   ["detail", "TEXT", 0, null, 0],
+   ["clear_since", "TEXT", 0, null, 0]
   ],
   "env_alert_state": [
    ["chamber_id", "INTEGER", 0, null, 1],
@@ -177,7 +179,8 @@
    ["light_hours", "REAL", 0, null, 0],
    ["misting_count", "INTEGER", 0, null, 0],
    ["notes", "TEXT", 0, null, 0],
-   ["shelf", "INTEGER", 0, null, 0]
+   ["shelf", "INTEGER", 0, null, 0],
+   ["sensor_key", "TEXT", 0, null, 0]
   ],
   "expense_logs": [
    ["id", "INTEGER", 0, null, 1],
@@ -423,6 +426,7 @@
   "idx_entry_log_logged_at": ["entry_log", 0, ["logged_at"]],
   "idx_env_logs_batch": ["environment_logs", 0, ["batch_id"]],
   "idx_env_logs_chamber_time": ["environment_logs", 0, ["chamber_id", "logged_at"]],
+  "idx_env_logs_sensor": ["environment_logs", 0, ["sensor_key", "logged_at"]],
   "idx_flushes_harvest_date": ["flushes", 0, ["harvest_date"]]
  }
 }

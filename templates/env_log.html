@@ -51,14 +51,14 @@
           <label>Temperature (F) *</label>
           <input type="number" name="temp_f" id="temp_f" step="0.1"
                  placeholder="{{ chamber.target_temp_f if chamber.target_temp_f is not none else '' }}" required oninput="updateFeedback()"
-                 value="{{ '%.1f'|format(log.temp_f) if editing else '' }}">
+                 value="{{ '%.1f'|format(log.temp_f) if editing and log.temp_f is not none else '' }}">
           <span class="form-hint" id="temp_hint">&nbsp;</span>
         </div>
         <div class="fg">
           <label>Humidity (% RH) *</label>
           <input type="number" name="humidity_rh" id="humidity_rh" step="0.1"
                  placeholder="{{ chamber.target_humidity_rh if chamber.target_humidity_rh is not none else '' }}" required oninput="updateFeedback()"
-                 value="{{ '%.1f'|format(log.humidity_rh) if editing else '' }}">
+                 value="{{ '%.1f'|format(log.humidity_rh) if editing and log.humidity_rh is not none else '' }}">
           <span class="form-hint" id="hum_hint">&nbsp;</span>
         </div>
         <div class="fg">

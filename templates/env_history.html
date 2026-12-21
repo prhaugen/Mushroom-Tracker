@@ -122,14 +122,14 @@
           {% for log in logs %}
           {# B-014: no temperature target (NULL) counts as ok, like env_log. #}
           {% set temp_ok = chart_data.target_temp is none or log.temp_f is none or (log.temp_f - chart_data.target_temp)|abs <= 3 %}
-          {% set hum_ok = log.humidity_rh >= 80 %}
+          {% set hum_ok = log.humidity_rh is none or log.humidity_rh >= 80 %}
           <tr>
             <td class="td-muted td-mono">{{ log.logged_at[:16] }}</td>
             <td style="color:{{ 'var(--green)' if temp_ok else 'var(--amber)' }};font-weight:600">
-              {{ "%.1f"|format(log.temp_f) }}
+              {{ "%.1f"|format(log.temp_f) if log.temp_f is not none else "—" }}
             </td>
             <td style="color:{{ 'var(--green)' if hum_ok else 'var(--red)' }};font-weight:600">
-              {{ "%.1f"|format(log.humidity_rh) }}
+              {{ "%.1f"|format(log.humidity_rh) if log.humidity_rh is not none else "—" }}
             </td>
             <td class="td-muted">{{ log.co2_ppm|int if log.co2_ppm else '—' }}</td>
             <td class="td-muted">{{ log.shelf if log.shelf else '—' }}</td>

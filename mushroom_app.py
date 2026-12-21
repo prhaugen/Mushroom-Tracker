@@ -3,7 +3,7 @@ Mushroom Tracker Web App v2
 Run: python mushroom_app.py  →  http://localhost:5000
 """
 from flask import Flask, render_template, request, redirect, url_for, flash, jsonify, session
-import sqlite3, json, os, csv, io, re, uuid
+import sqlite3, json, os, csv, io, re, uuid, threading
 import anthropic as _anthropic
 from pathlib import Path
 from datetime import datetime, date, timedelta
@@ -3429,6 +3429,9 @@ def start_background_jobs():
     except Exception as _e:
         import logging
         logging.getLogger(__name__).warning("Could not start briefing scheduler: %s", _e)
+    # B-029: the poll watchdog runs on its own thread, so it still alerts when
+    # the scheduler or its poll job dies. Started here only, once per process.
+    start_poll_watchdog()
     return _scheduler
 
 
@@ -3537,6 +3540,7 @@ def govee_sync_all(app=None):
             conn.close()
         except Exception as e:
             return 0, 0, [f'DB read error (skipping poll): {e}']
+        poll_up_since = _note_poll_run(now)   # B-029: the poller is running
 
         # Phase 2: HTTP calls with no DB connection held.
         errors = []
@@ -3548,7 +3552,8 @@ def govee_sync_all(app=None):
                 continue
             try:
                 readings = _govee_get_state(api_key, dev['device_id'], dev['sku'])
-                if not readings.get('temp_f') or not readings.get('humidity_rh'):
+                # B-029: "is None", so a reported 0 is stored and judged (not dropped)
+                if readings.get('temp_f') is None or readings.get('humidity_rh') is None:
                     skipped += 1
                     continue
                 results.append((dev, readings))
@@ -3566,7 +3571,7 @@ def govee_sync_all(app=None):
                     # (manual sync, a stray second scheduler) waits and then sees
                     # this poll's rows instead of inserting the same reading again.
                     # Each device is committed on its own, so re-take the lock per device.
-                    try:                         # B-023: unmapped sensors keep no streak
+                    try:                         # B-023: unmapped sensors keep no state
                         _prune_unmapped_alert_rows(conn)
                         conn.commit()
                     except sqlite3.Error as e:
@@ -3579,21 +3584,35 @@ def govee_sync_all(app=None):
                         if _govee_already_logged(conn, dev, now_str, recent_cutoff):
                             skipped += 1
                             continue
+                        # B-029: an impossible value is stored as NULL with the raw
+                        # value in notes (charts and averages skip NULL); the
+                        # alert check below gets the raw reading.
+                        stored, odd = {}, []
+                        for param, col in _PARAM_COLUMNS:
+                            v = readings.get(col)
+                            if v is not None and not _storable(param, v):
+                                odd.append(f"{col}={v}")
+                                v = None
+                            stored[col] = v
                         conn.execute("""
                             INSERT INTO environment_logs
-                            (chamber_id, logged_at, phase, temp_f, humidity_rh, co2_ppm, shelf)
-                            VALUES (?, ?, 'fruiting', ?, ?, ?, ?)
+                            (chamber_id, logged_at, phase, temp_f, humidity_rh, co2_ppm, shelf,
+                             sensor_key, notes)
+                            VALUES (?, ?, 'fruiting', ?, ?, ?, ?, ?, ?)
                         """, (chamber_id, now_str,
-                              readings['temp_f'], readings['humidity_rh'],
-                              readings.get('co2_ppm'), dev['shelf']))
+                              stored['temp_f'], stored['humidity_rh'],
+                              stored['co2_ppm'], dev['shelf'],
+                              dev['device_id'],   # B-029: the alert window reads per sensor
+                              ("impossible reading, not stored: " + ", ".join(odd))
+                              if odd else None))
                         conn.execute(
                             "UPDATE govee_devices SET last_synced=? WHERE device_id=?",
                             (now_str, dev['device_id']))
                         inserted += 1
                         dev_alerts = []
                         if chamber_id:
-                            # B-023: per-sensor streak; a failing alert check rolls
-                            # back only its own state rows, never the reading.
+                            # B-023/B-029: per-sensor checks; a failing alert check
+                            # rolls back only its own state rows, never the reading.
                             conn.execute("SAVEPOINT env_alerts")
                             try:
                                 dev_alerts = _check_env_alerts(
@@ -3601,7 +3620,7 @@ def govee_sync_all(app=None):
                                     readings['temp_f'], readings['humidity_rh'],
                                     readings.get('co2_ppm'),
                                     sensor_key=dev['device_id'],
-                                    sensor_name=dev['device_name'])
+                                    sensor_name=dev['device_name'], now=now)
                             except Exception as e:
                                 conn.execute("ROLLBACK TO env_alerts")
                                 errors.append(f"{dev['device_name']}: alert check error: {e}")
@@ -3613,6 +3632,25 @@ def govee_sync_all(app=None):
                     conn.close()
             except Exception as e:
                 errors.append(f'DB write error: {e}')
+        if inserted:
+            _note_poll_success(now)   # B-029: the watchdog's "poll succeeded"
+
+        # B-029 check 2: sensors with no reading for SENSOR_QUIET_MIN while the
+        # poller runs. Every poll, also when no device answered.
+        try:
+            conn = get_db()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                quiet_alerts = _check_quiet_sensors(conn, now, poll_up_since)
+                conn.commit()
+                pending_alerts += quiet_alerts
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+        except Exception as e:
+            errors.append(f'sensor quiet check error: {e}')
 
         # B-023: network sends after commit and close; a failed send loses nothing.
         _send_pending_alerts(pending_alerts)
@@ -3901,9 +3939,7 @@ def _get_gmail_password() -> str | None:
         return None
 
 
-def _send_alert_email(chamber_name: str, param: str, value: float,
-                      lo: float, hi: float, batch_label: str,
-                      species: str, streak: int, unit: str) -> bool:
+def _send_alert_email(subject: str, body: str) -> bool:
     """Send one alert email. True if sent; False if skipped or failed (B-023)."""
     import logging, smtplib
     from email.mime.text import MIMEText
@@ -3914,65 +3950,42 @@ def _send_alert_email(chamber_name: str, param: str, value: float,
         log.warning("Email alert skipped — alert_gmail not configured"); return False
     if not gmail_pw:
         log.warning("Email alert skipped — GMAIL_APP_PASSWORD not set"); return False
-
-    param_name = {'temp': 'Temperature', 'humidity': 'Humidity', 'co2': 'CO2'}.get(param, param)
-    minutes    = streak * 10
-    body = (
-        f"Mushroom Tracker Alert\n\n"
-        f"Chamber: {chamber_name}\n"
-        f"Parameter: {param_name}\n"
-        f"Reading: {value:.1f}{unit}  (acceptable range: {lo}-{hi}{unit})\n"
-        f"Out of range for approximately {minutes} minutes\n"
-        f"Affected batch: {batch_label} ({species})"
-    )
     try:
-        msg = MIMEText(body)
+        msg = MIMEText(f"Mushroom Tracker Alert\n\n{body}")
         msg['From']    = gmail
         msg['To']      = gmail
-        msg['Subject'] = f"Alert: {chamber_name} {param_name} out of range"
+        msg['Subject'] = subject
         with smtplib.SMTP('smtp.gmail.com', 587) as server:
             server.ehlo(); server.starttls()
             server.login(gmail, gmail_pw)
             server.sendmail(gmail, [gmail], msg.as_string())
-        log.info("Email alert sent: %s %s=%.1f%s", chamber_name, param, value, unit)
+        log.info("Email alert sent: %s", subject)
         return True
     except Exception as e:
         log.error("Email alert failed: %s", e)
         return False
 
 
-def _send_ntfy_alert(chamber_name: str, param: str, value: float,
-                     lo: float, hi: float, batch_label: str,
-                     species: str, streak: int, unit: str) -> bool:
+def _send_ntfy_alert(subject: str, body: str) -> bool:
     """Send one ntfy alert. True if sent; False if skipped or failed (B-023)."""
     import logging, urllib.request
     log   = logging.getLogger(__name__)
     topic = _get_app_setting('alert_ntfy_topic')
     if not topic:
         log.warning("ntfy alert skipped — alert_ntfy_topic not configured"); return False
-
-    param_name = {'temp': 'Temperature', 'humidity': 'Humidity', 'co2': 'CO2'}.get(param, param)
-    minutes    = streak * 10
-    body = (
-        f"{chamber_name}: {param_name} {value:.1f}{unit} "
-        f"(ok {lo}-{hi}{unit})\n"
-        f"Out of range ~{minutes} min\n"
-        f"{batch_label} ({species})"
-    ).encode('utf-8')
-
     try:
         req = urllib.request.Request(
             f"https://ntfy.sh/{topic}",
-            data=body,
+            data=body.encode('utf-8'),
             headers={
-                'Title':    f"Alert: {chamber_name} {param_name}".encode('ascii', 'replace').decode(),
+                'Title':    subject.encode('ascii', 'replace').decode(),
                 'Priority': 'high',
                 'Tags':     'warning,mushroom',
             },
             method='POST'
         )
         urllib.request.urlopen(req, timeout=10)
-        log.info("ntfy alert sent: %s %s=%.1f%s streak=%d", chamber_name, param, value, unit, streak)
+        log.info("ntfy alert sent: %s", subject)
         return True
     except Exception as e:
         log.error("ntfy send failed: %s", e)
@@ -3989,18 +4002,76 @@ INCUBATION_TEMP_MARGIN_F = 2.0
 # (parameter, timeline key, unit, margin) checked per chamber kind. An incubation
 # chamber uses the species' colonizing range; species data has a colonizing
 # temperature only (colonization is humidity-insensitive, no colonizing CO2), so
-# an incubation chamber alerts on temperature alone.
+# an incubation chamber's range check is on temperature alone.
 _FRUITING_CHECKS = (('temp', 'fruiting_temp_f', '°F', 0.0),
                     ('humidity', 'fruiting_humidity_rh', '%', 0.0),
                     ('co2', 'fruiting_co2_ppm', ' ppm', 0.0))
 _COLONIZING_CHECKS = (('temp', 'colonization_temp_f', '°F', INCUBATION_TEMP_MARGIN_F),)
 
+# B-029 (Paul, 2026-12-20): alerts are for a failed sensor or other hardware,
+# not for normal control swings. A closed-loop humidifier cycling 70-89 %
+# hourly against 85-95 % is working, so "3 readings in a row out of range" is
+# gone. Failure checks per sensor instead:
+#   1. range: out of range for the whole window - LOW when even the window's
+#      highest reading is below the range, HIGH when even its lowest is above;
+#   2. quiet: a mapped climate sensor sends nothing for SENSOR_QUIET_MIN while
+#      the poller is running;
+#   3. stuck: the exact same value for SENSOR_STUCK_MIN, or an impossible value
+#      (100 % RH only after HUMIDITY_SATURATED_MIN of polls at 100);
+# plus one summary when no sensor reports at all (poller dead, Govee or network
+# down), sent by a watchdog thread that does not depend on the poll.
+# Each check alerts once; after alerting it must stay clear for
+# ALERT_CLEAR_HOLD_MIN before it can alert again, so a value flipping in and
+# out of a condition alerts once. One sensor gets at most one message per poll.
+ALERT_POLL_MIN = 10             # Govee poll interval (mushroom_agent _govee_job)
+ALERT_WINDOW_MIN = 90           # check 1 window
+SENSOR_QUIET_MIN = 30           # check 2
+SENSOR_STUCK_MIN = 120          # check 3
+WINDOW_MIN_FILL = 0.7           # a window needs this share of its expected polls...
+WINDOW_EDGE_SLACK_MIN = 5       # ...and its oldest reading within this of window - 1 poll
+POLL_GAP_RESET_MIN = 2 * ALERT_POLL_MIN + 5   # a longer gap between polls = poller was down
+ALERT_CLEAR_HOLD_MIN = 30       # an alerted check re-arms only after this long clear
+HUMIDITY_IMPOSSIBLE_LO = 0.0    # humidity at or below this is impossible (one reading)
+HUMIDITY_IMPOSSIBLE_HI = 100.0  # humidity at or above this is impossible...
+HUMIDITY_SATURATED_MIN = 20     # ...once it has lasted this long (consecutive polls)
+HUMIDITY_SATURATED_POLLS = HUMIDITY_SATURATED_MIN // ALERT_POLL_MIN
+TEMP_PLAUSIBLE_LO_F = 20.0      # temperature outside this range is impossible
+TEMP_PLAUSIBLE_HI_F = 120.0
+POLLER_DOWN_MIN = 30            # summary: no successful poll for this long
+WATCHDOG_INTERVAL_SEC = 60      # how often the watchdog thread looks
+
+_TS_FMT = '%Y-%m-%d %H:%M:%S'
+_PARAM_NAMES = {'temp': 'Temperature', 'humidity': 'Humidity', 'co2': 'CO2'}
+_PARAM_UNITS = {'temp': '°F', 'humidity': '%', 'co2': ' ppm'}
+_PARAM_COLUMNS = (('temp', 'temp_f'), ('humidity', 'humidity_rh'), ('co2', 'co2_ppm'))
+
+
+def _plausible(param, value) -> bool:
+    """False for a value the range and stuck checks must not judge (check 3).
+    100 % RH is left out too: a saturated sensor does not measure."""
+    if param == 'humidity':
+        return HUMIDITY_IMPOSSIBLE_LO < value < HUMIDITY_IMPOSSIBLE_HI
+    if param == 'temp':
+        return TEMP_PLAUSIBLE_LO_F <= value <= TEMP_PLAUSIBLE_HI_F
+    return True
+
+
+def _storable(param, value) -> bool:
+    """False for a reading no working sensor reports (RH <= 0 or > 100,
+    temperature outside TEMP_PLAUSIBLE_*). The poll stores NULL in its column
+    instead, with the raw value in notes, so charts, dashboards and briefing
+    averages (which all skip NULL) never see it; the alert check gets the raw
+    value. 100 % RH is stored: a real, if saturated, reading."""
+    if param == 'humidity':
+        return HUMIDITY_IMPOSSIBLE_LO < value <= HUMIDITY_IMPOSSIBLE_HI
+    return _plausible(param, value)
+
 
 def _reset_alert_rows(conn, chamber_id, sensor_key=None, now_str=None):
     """Zero streak/alerted for a chamber (one sensor, or every sensor when None)."""
-    now_str = now_str or datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-    sql = ("UPDATE env_alert_sensor_state SET streak=0, alerted=0, updated_at=? "
-           "WHERE chamber_id=? AND (streak<>0 OR alerted<>0)")
+    now_str = now_str or datetime.now().strftime(_TS_FMT)
+    sql = ("UPDATE env_alert_sensor_state SET streak=0, alerted=0, clear_since=NULL, "
+           "updated_at=? WHERE chamber_id=? AND (streak<>0 OR alerted<>0)")
     params = [now_str, chamber_id]
     if sensor_key is not None:
         sql += " AND sensor_key=?"
@@ -4009,7 +4080,7 @@ def _reset_alert_rows(conn, chamber_id, sensor_key=None, now_str=None):
 
 
 def _prune_unmapped_alert_rows(conn):
-    """B-023: drop streak rows of sensors no longer mapped (enabled) to that chamber.
+    """B-023: drop state rows of sensors no longer mapped (enabled) to that chamber.
     'unknown' rows (readings with no sensor identity) are kept."""
     conn.execute("""DELETE FROM env_alert_sensor_state
         WHERE sensor_key <> ? AND NOT EXISTS (
@@ -4019,35 +4090,147 @@ def _prune_unmapped_alert_rows(conn):
               AND g.enabled = 1)""", (UNKNOWN_SENSOR,))
 
 
+def _parse_ts(value):
+    try:
+        return datetime.strptime(str(value)[:19], _TS_FMT)
+    except (TypeError, ValueError):
+        return None
+
+
+def _set_check(conn, chamber_id, sensor_key, check, state, value, lo, hi, detail, now,
+               need=1):
+    """Record one check for one sensor; True when an alert is due now.
+
+    state True: condition holds; streak counts the polls it has held and the
+    alert is due once streak reaches need. False: clear; streak resets, and an
+    alerted check re-arms only after ALERT_CLEAR_HOLD_MIN of clear polls
+    (clear_since). None: not enough data, nothing changes but the details.
+    alerted is set when due and cleared again by _send_pending_alerts if no
+    channel delivers, so the next poll that still sees the condition retries."""
+    now_str = now.strftime(_TS_FMT)
+    row = conn.execute("SELECT streak, alerted, clear_since FROM env_alert_sensor_state "
+                       "WHERE chamber_id=? AND sensor_key=? AND parameter=?",
+                       (chamber_id, sensor_key, check)).fetchone()
+    streak, alerted, clear_since = ((row[0] or 0), (row[1] or 0), row[2]) if row else (0, 0, None)
+    due = False
+    if state is True:
+        streak += 1
+        clear_since = None
+        if not alerted and streak >= need:
+            due, alerted = True, 1
+    elif state is False:
+        streak = 0
+        if alerted:
+            clear_since = clear_since or now_str
+            since = _parse_ts(clear_since) or now
+            if now - since >= timedelta(minutes=ALERT_CLEAR_HOLD_MIN):
+                alerted, clear_since = 0, None
+            else:
+                detail = f"{detail}; clear, re-arms after {ALERT_CLEAR_HOLD_MIN} min clear"
+        else:
+            clear_since = None
+    conn.execute("""INSERT OR REPLACE INTO env_alert_sensor_state
+        (chamber_id, sensor_key, parameter, streak, alerted, last_value,
+         range_lo, range_hi, updated_at, detail, clear_since)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+        (chamber_id, sensor_key, check, streak, alerted, value, lo, hi, now_str, detail,
+         clear_since))
+    return due
+
+
+def _sensor_message(chamber_id, sensor_key, display, found):
+    """One message per sensor per poll (B-029): found is [(check, short, body)].
+    Several checks firing together go out as one combined alert."""
+    if not found:
+        return []
+    keys = [(chamber_id, sensor_key, check) for check, _, _ in found]
+    if len(found) == 1:
+        subject = f"Alert: {display} {found[0][1]}"
+    else:
+        subject = (f"Alert: {display} - {len(found)} problems: "
+                   + ", ".join(short for _, short, _ in found))
+    body = "\n\n".join(b for _, _, b in found)
+    return [{'keys': keys, 'args': (subject, body)}]
+
+
+def _sensor_readings(conn, chamber_id, sensor_key, now, minutes):
+    """This sensor's plausible readings in (now - minutes, now], per parameter.
+
+    B-029: a polled reading carries its Govee device id in
+    environment_logs.sensor_key (schema 7). 'unknown' falls back to the
+    chamber's readings without a sensor id. Impossible values are left out:
+    check 3 reports them, the range and stuck checks judge the rest."""
+    cutoff = (now - timedelta(minutes=minutes)).strftime(_TS_FMT)
+    rows = conn.execute(
+        "SELECT logged_at, temp_f, humidity_rh, co2_ppm FROM environment_logs "
+        "WHERE chamber_id=? AND sensor_key IS ? AND logged_at > ? AND logged_at <= ? "
+        "ORDER BY logged_at",
+        (chamber_id, None if sensor_key == UNKNOWN_SENSOR else sensor_key,
+         cutoff, now.strftime(_TS_FMT))).fetchall()
+    out = {p: [] for p, _ in _PARAM_COLUMNS}
+    for r in rows:
+        ts = _parse_ts(r[0])
+        if ts is None:
+            continue
+        for i, (param, _) in enumerate(_PARAM_COLUMNS, start=1):
+            v = r[i]
+            if v is not None and _plausible(param, float(v)):
+                out[param].append((ts, float(v)))
+    return out
+
+
+def _window_full(points, now, minutes):
+    """(full, detail): enough readings to cover the window (B-029).
+
+    Needs WINDOW_MIN_FILL of the expected polls and an oldest reading at least
+    (window - one poll - WINDOW_EDGE_SLACK_MIN) old: at a 10-min poll a 90-min
+    window holds readings 0..80 min old."""
+    need = -(-int(WINDOW_MIN_FILL * minutes * 10) // (ALERT_POLL_MIN * 10))   # ceil
+    span_need = minutes - ALERT_POLL_MIN - WINDOW_EDGE_SLACK_MIN
+    span = int((now - min(t for t, _ in points)).total_seconds() // 60) if points else 0
+    full = len(points) >= need and span >= span_need
+    return full, (f"{len(points)} readings over {span} min"
+                  + ("" if full else f" (needs {need} over {span_need})"))
+
+
 def _check_env_alerts(conn, chamber_id: int, temp_f, humidity_rh, co2_ppm=None,
-                      sensor_key=None, sensor_name=None):
-    """Check a new reading against the ranges of the active blocks in the chamber.
+                      sensor_key=None, sensor_name=None, now=None):
+    """Run the per-reading failure checks for one sensor (B-029).
 
-    B-023: blocks are the ones physically in the chamber (location_chamber_sql),
-    so a block that moved is judged in its new chamber. An incubation chamber
-    uses colonizing temperature ranges widened by INCUBATION_TEMP_MARGIN_F; every
-    other chamber uses fruiting ranges. A parameter is out of range when any
-    block's range is broken (the first such block names the message). Only
-    parameters with a value in this reading are tracked. Streaks are kept per
-    sensor (env_alert_sensor_state); sensor_key None counts as one 'unknown'
-    sensor per chamber. An alert is due after 3 consecutive violations.
+    Pass the reading as the sensor reported it (impossible values included)
+    after it is in environment_logs (same transaction): the window checks read
+    the sensor's recent readings from there.
+      1. range: out of range for the whole ALERT_WINDOW_MIN window. Ranges are
+         those of the active blocks physically in the chamber (B-023): an
+         incubation chamber uses colonizing temperature widened by
+         INCUBATION_TEMP_MARGIN_F, any other chamber its fruiting ranges; out
+         of range for any block counts and the first such block names it.
+      3. stuck: the exact same value for SENSOR_STUCK_MIN, or an impossible
+         value (RH >= 100 only after HUMIDITY_SATURATED_POLLS polls in a row).
+    Check 2 (quiet) runs once per poll in _check_quiet_sensors. A chamber with
+    no active blocks, or a retired one, raises nothing. Only parameters with a
+    value in this reading are judged; an impossible value is judged by check 3
+    only. State is kept per sensor (env_alert_sensor_state); sensor_key None
+    counts as one 'unknown' sensor per chamber.
 
-    Never commits and never sends: it returns the due alerts as dicts
-    {'key': (chamber_id, sensor_key, parameter), 'args': (...)}; the caller sends
-    them with _send_pending_alerts() after its commit."""
+    Never commits and never sends: it returns at most one alert for the sensor,
+    {'keys': [(chamber_id, sensor_key, check), ...], 'args': (subject, body)},
+    combining every check that fired; the caller sends it with
+    _send_pending_alerts() after its commit."""
     if not _get_app_setting('alert_enabled', '0') == '1':
         return []
 
     chamber = conn.execute("SELECT * FROM chambers WHERE id=?", (chamber_id,)).fetchone()
     if not chamber:
         return []
-    now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    now = now or datetime.now()
+    now_str = now.strftime(_TS_FMT)
     if is_retired(chamber):  # B-009: a retired chamber raises no alerts
         _reset_alert_rows(conn, chamber_id, None, now_str)
         return []
     chamber_name = chamber['name']
     sensor_key = str(sensor_key) if sensor_key not in (None, '') else UNKNOWN_SENSOR
-    display_name = f"{chamber_name} ({sensor_name})" if sensor_name else chamber_name
+    display = f"{chamber_name} ({sensor_name})" if sensor_name else chamber_name
     if sensor_key != UNKNOWN_SENSOR:
         # the sensor reports from this chamber now; rows from an old mapping go
         conn.execute("DELETE FROM env_alert_sensor_state WHERE sensor_key=? AND chamber_id<>?",
@@ -4062,79 +4245,345 @@ def _check_env_alerts(conn, chamber_id: int, temp_f, humidity_rh, co2_ppm=None,
         _reset_alert_rows(conn, chamber_id, sensor_key, now_str)
         return []
 
-    checks = _COLONIZING_CHECKS if is_incubation(chamber) else _FRUITING_CHECKS
     values = {'temp': temp_f, 'humidity': humidity_rh, 'co2': co2_ppm}
+    # range and stuck judge only plausible values; check 3b judges the rest
+    judged = {p: v for p, v in values.items() if v is not None and _plausible(p, v)}
+    found = []   # (check, short, body) for one combined message
 
-    # Collect violations — first batch whose range is broken wins the message
-    violations = {}
-    for batch in batches:
-        tl = _lookup_timeline(batch['species'], conn)   # B-017: species_db ranges, cached
-        for param, key, unit, margin in checks:
-            val = values[param]
-            if val is None or param in violations:
-                continue
+    # Check 3b: impossible value in this reading
+    limits = {'temp': (TEMP_PLAUSIBLE_LO_F, TEMP_PLAUSIBLE_HI_F),
+              'humidity': (HUMIDITY_IMPOSSIBLE_LO, HUMIDITY_IMPOSSIBLE_HI)}
+    for param, (lo, hi) in limits.items():
+        val = values[param]
+        if val is None:
+            continue
+        unit, name = _PARAM_UNITS[param], _PARAM_NAMES[param]
+        bad = not _plausible(param, val)
+        need = 1
+        if param == 'humidity' and val >= HUMIDITY_IMPOSSIBLE_HI:
+            need = HUMIDITY_SATURATED_POLLS   # one 100 % reading is not a failure
+        detail = (f"{val:.1f}{unit} is impossible" if bad else f"{val:.1f}{unit} plausible")
+        if bad and need > 1:
+            detail += f" if it lasts {HUMIDITY_SATURATED_MIN} min"
+        if _set_check(conn, chamber_id, sensor_key, f'impossible:{param}', bad,
+                      val, lo, hi, detail, now, need=need):
+            held = (f" for {HUMIDITY_SATURATED_MIN} min" if need > 1 else "")
+            found.append((f'impossible:{param}', f"{name} impossible reading",
+                          f"{display}: {name} read {val:.1f}{unit}{held}, which no working "
+                          f"sensor reports (possible: above {lo:g} and below {hi:g}{unit}).\n"
+                          f"Check: impossible value. The sensor has probably failed."))
+
+    readings = _sensor_readings(conn, chamber_id, sensor_key, now,
+                                max(ALERT_WINDOW_MIN, SENSOR_STUCK_MIN))
+
+    # Check 1: out of range for the whole window
+    timelines = [(b, _lookup_timeline(b['species'], conn)) for b in batches]   # B-017 cache
+    checks = _COLONIZING_CHECKS if is_incubation(chamber) else _FRUITING_CHECKS
+    window_start = now - timedelta(minutes=ALERT_WINDOW_MIN)
+    for param, key, unit, margin in checks:
+        if param not in judged:
+            continue
+        val = judged[param]
+        ranges = []
+        for b, tl in timelines:
             lo, hi = tl[key]
-            lo, hi = lo - margin, hi + margin
-            if val < lo or val > hi:
-                violations[param] = (val, lo, hi, batch['label'], batch['species'], unit)
+            ranges.append((lo - margin, hi + margin, b['label'], b['species']))
+        pts = [p for p in readings[param] if p[0] > window_start]
+        full, cover = _window_full(pts, now, ALERT_WINDOW_MIN)
+        lo, hi = ranges[0][:2]
+        if not full:
+            _set_check(conn, chamber_id, sensor_key, param, None, val, lo, hi,
+                       f"waiting: {cover}", now)
+            continue
+        wmin, wmax = min(v for _, v in pts), max(v for _, v in pts)
+        hit = None
+        for r_lo, r_hi, label, species in ranges:
+            if wmax < r_lo:
+                hit = ('LOW', 'below', 'highest', wmax, r_lo, r_hi, label, species)
+                break
+            if wmin > r_hi:
+                hit = ('HIGH', 'above', 'lowest', wmin, r_lo, r_hi, label, species)
+                break
+        detail = f"last {ALERT_WINDOW_MIN} min: {cover}, {wmin:.1f}-{wmax:.1f}{unit}"
+        if hit:
+            word, side, edge, edge_val, lo, hi, label, species = hit
+            detail += f", all {side} {lo:g}-{hi:g}{unit}"
+        if _set_check(conn, chamber_id, sensor_key, param, bool(hit), val, lo, hi,
+                      detail, now):
+            name = _PARAM_NAMES[param]
+            found.append((param, f"{name} {word}",
+                          f"{display}: {name} stayed {side} {lo:g}-{hi:g}{unit} for "
+                          f"{ALERT_WINDOW_MIN} min ({len(pts)} readings, {edge} "
+                          f"{edge_val:.1f}{unit}; now {val:.1f}{unit}).\n"
+                          f"Check: out of range for the whole window. Look for a failed "
+                          f"humidifier, heater, fan or sensor.\n"
+                          f"Affected batch: {label} ({species})"))
 
+    # Check 3a: the exact same value for SENSOR_STUCK_MIN
+    stuck_start = now - timedelta(minutes=SENSOR_STUCK_MIN)
+    for param, _ in _PARAM_COLUMNS:
+        if param not in judged:
+            continue
+        val = judged[param]
+        pts = [p for p in readings[param] if p[0] > stuck_start]
+        full, cover = _window_full(pts, now, SENSOR_STUCK_MIN)
+        check = f'stuck:{param}'
+        if not full:
+            _set_check(conn, chamber_id, sensor_key, check, None, val, None, None,
+                       f"waiting: {cover}", now)
+            continue
+        distinct = {v for _, v in pts}
+        stuck = len(distinct) == 1
+        unit, name = _PARAM_UNITS[param], _PARAM_NAMES[param]
+        detail = (f"exactly {val:.1f}{unit} for {cover}" if stuck
+                  else f"{len(distinct)} different values, {cover}")
+        if _set_check(conn, chamber_id, sensor_key, check, stuck, val, None, None,
+                      detail, now):
+            found.append((check, f"{name} sensor stuck",
+                          f"{display}: {name} has read exactly {val:.1f}{unit} for "
+                          f"{SENSOR_STUCK_MIN} min ({len(pts)} readings).\n"
+                          f"Check: sensor stuck. The sensor may have frozen or failed."))
+
+    return _sensor_message(chamber_id, sensor_key, display, found)
+
+
+# B-029 check 2 judges a sensor quiet only while the poller is running: a gap
+# between polls longer than POLL_GAP_RESET_MIN (app stopped, PC asleep) starts
+# the clock again, so nothing alerts for the time the app was down.
+_POLL_CLOCK = {'last': None, 'up_since': None}
+
+
+def _reset_poll_clock():
+    _POLL_CLOCK.update(last=None, up_since=None)
+    _reset_poll_health()
+
+
+def _note_poll_run(now):
+    """Record a poll that ran; return when the poller's current run started."""
+    last = _POLL_CLOCK['last']
+    if last is None or now < last or now - last > timedelta(minutes=POLL_GAP_RESET_MIN):
+        _POLL_CLOCK['up_since'] = now
+    _POLL_CLOCK['last'] = now
+    return _POLL_CLOCK['up_since']
+
+
+# B-029 summary / dead-poller watchdog. A poll SUCCEEDS when it stores at least
+# one reading. The watchdog thread (started with the scheduler at app start-up,
+# never at import) alerts once when no poll has succeeded for POLLER_DOWN_MIN
+# while the app is up: poll thread dead, poll failing, Govee or network down, or
+# every sensor silent. While that holds, per-sensor quiet alerts are held back.
+_HEALTH_LOCK = threading.Lock()
+_POLL_HEALTH = {}
+
+
+def _reset_poll_health(started=None):
+    with _HEALTH_LOCK:
+        _POLL_HEALTH.clear()
+        _POLL_HEALTH.update(since=started, last_tick=None, last_success=None, alerted=False,
+                            clear_since=None, last_attempt=None)
+
+
+_reset_poll_health()
+
+
+def _note_poll_success(now):
+    with _HEALTH_LOCK:
+        _POLL_HEALTH['last_success'] = now
+
+
+def _all_silent(now, up_since):
+    """True when no poll has stored a reading for SENSOR_QUIET_MIN of the
+    poller's current run: the summary alert covers it, not per-sensor ones."""
+    with _HEALTH_LOCK:
+        last = _POLL_HEALTH['last_success']
+    ref = max(last, up_since) if last else up_since
+    return now - ref >= timedelta(minutes=SENSOR_QUIET_MIN)
+
+
+_CLIMATE_SENSORS_SQL = """
+    SELECT g.device_id, g.device_name, g.chamber_id, g.last_synced, c.name AS chamber_name,
+           c.retired_at,
+           (SELECT COUNT(*) FROM batches b
+             WHERE """ + location_chamber_sql('b') + """ = g.chamber_id
+               AND b.status NOT IN ('done','contaminated','aborted')) AS active_blocks
+    FROM govee_devices g JOIN chambers c ON c.id = g.chamber_id
+    WHERE g.enabled = 1 AND COALESCE(g.is_ambient, 0) = 0
+      AND g.last_synced IS NOT NULL
+      AND COALESCE(g.device_type, 'sensor') = 'sensor'
+    ORDER BY g.chamber_id, g.device_id"""
+
+
+def _check_quiet_sensors(conn, now, up_since):
+    """Check 2 (B-029): a climate sensor with no reading for SENSOR_QUIET_MIN.
+
+    A climate sensor is an enabled, non-ambient sensor mapped to a chamber
+    that has reported before (last_synced is set only when the poll stored a
+    reading with temperature and humidity, so misters, lights and plugs never
+    qualify). Quiet time counts from the later of its last reading and the
+    start of the poller's current run (up_since). A retired chamber or one
+    with no active blocks raises nothing. When every sensor is silent
+    (_all_silent) the watchdog's one summary covers it, so none alerts here.
+    Alerts once per outage; resets when a reading arrives. Never commits or
+    sends."""
+    if not _get_app_setting('alert_enabled', '0') == '1':
+        return []
+    now_str = now.strftime(_TS_FMT)
+    everyone_silent = _all_silent(now, up_since)
     pending = []
-    for param, (val, lo, hi, label, species, unit) in violations.items():
-        row = conn.execute(
-            "SELECT streak, alerted FROM env_alert_sensor_state "
-            "WHERE chamber_id=? AND sensor_key=? AND parameter=?",
-            (chamber_id, sensor_key, param)).fetchone()
-        streak  = (row['streak'] + 1) if row else 1
-        alerted = row['alerted'] if row else 0
-        due = streak >= 3 and not alerted
-        # alerted is set now and cleared again by _send_pending_alerts if no
-        # channel delivers, so the next out-of-range reading retries
-        conn.execute("""INSERT OR REPLACE INTO env_alert_sensor_state
-            (chamber_id, sensor_key, parameter, streak, alerted, last_value, range_lo, range_hi, updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?)""",
-            (chamber_id, sensor_key, param, streak, 1 if (alerted or due) else 0,
-             val, lo, hi, now_str))
-        if due:
-            pending.append({'key': (chamber_id, sensor_key, param),
-                            'args': (display_name, param, val, lo, hi, label, species, streak, unit)})
-
-    # Reset any parameter of this sensor now back in range
-    for param in ('temp', 'humidity', 'co2'):
-        if param not in violations:
-            conn.execute("""UPDATE env_alert_sensor_state SET streak=0, alerted=0, updated_at=?
-                WHERE chamber_id=? AND sensor_key=? AND parameter=?""",
-                (now_str, chamber_id, sensor_key, param))
-
+    for s in conn.execute(_CLIMATE_SENSORS_SQL).fetchall():
+        if s['retired_at'] or not s['active_blocks']:
+            _reset_alert_rows(conn, s['chamber_id'], s['device_id'], now_str)
+            continue
+        last = _parse_ts(s['last_synced'])
+        if last is None:
+            continue
+        last = min(last, now)              # a clock change can leave it in the future
+        quiet = now - max(last, up_since) >= timedelta(minutes=SENSOR_QUIET_MIN)
+        age = int((now - last).total_seconds() // 60)
+        detail = f"last reading {last.strftime('%Y-%m-%d %H:%M')} ({age} min ago)"
+        if not quiet and age >= SENSOR_QUIET_MIN:
+            detail += "; poller restarted, not judged yet"
+        state = quiet
+        if quiet and everyone_silent:
+            state = None
+            detail += "; no sensor reporting, covered by the summary alert"
+        display = f"{s['chamber_name']} ({s['device_name'] or s['device_id']})"
+        if _set_check(conn, s['chamber_id'], s['device_id'], 'quiet', state,
+                      None, None, None, detail, now):
+            pending += _sensor_message(s['chamber_id'], s['device_id'], display, [(
+                'quiet', "sensor quiet",
+                f"{display}: no reading for {age} min (last "
+                f"{last.strftime('%Y-%m-%d %H:%M')}) while the poller is running.\n"
+                f"Check: sensor quiet. Look at the sensor's battery, power and Wi-Fi.")])
     return pending
 
 
+def _watchdog_tick(now):
+    """One watchdog look (B-029). Returns True if the summary alert went out.
+
+    Judges only while the app is up: the clock starts at app start-up and
+    starts again after a gap longer than POLL_GAP_RESET_MIN between looks (PC
+    asleep), so it never fires in the first POLLER_DOWN_MIN. Alerts once, then
+    re-arms after ALERT_CLEAR_HOLD_MIN of successful polls; a failed send is
+    retried at most once per ALERT_POLL_MIN."""
+    with _HEALTH_LOCK:
+        h = _POLL_HEALTH
+        last_tick = h['last_tick']
+        if h['since'] is None or (last_tick is not None and (
+                now < last_tick or now - last_tick > timedelta(minutes=POLL_GAP_RESET_MIN))):
+            h['since'] = now
+        h['last_tick'] = now
+        last = h['last_success']
+        ref = max(last, h['since']) if last else h['since']
+        down = now - ref >= timedelta(minutes=POLLER_DOWN_MIN)
+        due = False
+        if down:
+            h['clear_since'] = None
+            due = not h['alerted'] and (h['last_attempt'] is None or now - h['last_attempt']
+                                        >= timedelta(minutes=ALERT_POLL_MIN))
+        elif h['alerted']:
+            h['clear_since'] = h['clear_since'] or now
+            if now - h['clear_since'] >= timedelta(minutes=ALERT_CLEAR_HOLD_MIN):
+                h['alerted'], h['clear_since'] = False, None
+        else:
+            h['last_attempt'] = None
+    if not due or _get_app_setting('alert_enabled', '0') != '1':
+        return False
+    try:
+        conn = get_db()
+        try:
+            watched = [s for s in conn.execute(_CLIMATE_SENSORS_SQL).fetchall()
+                       if not s['retired_at'] and s['active_blocks']]
+        finally:
+            conn.close()
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).error("watchdog could not read sensors: %s", e)
+        return False
+    if not watched:
+        return False        # nothing to watch: no climate sensor guards a block
+    mins = int((now - ref).total_seconds() // 60)
+    names = ", ".join(f"{s['chamber_name']} ({s['device_name'] or s['device_id']})"
+                      for s in watched)
+    since = (f"last successful poll {last.strftime('%Y-%m-%d %H:%M')}" if last
+             else "no successful poll since the app started")
+    ok = _deliver("Alert: no sensors reporting",
+                  f"No sensor has reported for {mins} min ({since}).\n"
+                  f"Govee, the network or the app's poller may be down.\n"
+                  f"Sensors: {names}\n"
+                  f"Check: no sensors reporting (one summary instead of one alert per sensor).")
+    with _HEALTH_LOCK:
+        h['last_attempt'] = now
+        if ok:
+            h['alerted'] = True
+    return ok
+
+
+_WATCHDOG = {'thread': None, 'stop': None}
+_WATCHDOG_LOCK = threading.Lock()
+
+
+def _watchdog_loop(stop):
+    import logging
+    log = logging.getLogger(__name__)
+    while not stop.wait(WATCHDOG_INTERVAL_SEC):
+        try:
+            with app.app_context():
+                _watchdog_tick(datetime.now())
+        except Exception as e:
+            log.error("poll watchdog failed: %s", e)
+
+
+def start_poll_watchdog():
+    """Start the watchdog thread once per process (B-029); never at import."""
+    with _WATCHDOG_LOCK:
+        t = _WATCHDOG['thread']
+        if t is not None and t.is_alive():
+            return t
+        _reset_poll_health(started=datetime.now())
+        stop = threading.Event()
+        t = threading.Thread(target=_watchdog_loop, args=(stop,), name='poll-watchdog',
+                             daemon=True)
+        _WATCHDOG.update(thread=t, stop=stop)
+        t.start()
+        return t
+
+
+def _deliver(subject, body):
+    """Send on every channel; True when at least one delivered."""
+    import logging
+    log = logging.getLogger(__name__)
+    delivered = False
+    for send in (_send_ntfy_alert, _send_alert_email):
+        try:
+            if send(subject, body):
+                delivered = True
+        except Exception as e:
+            log.error("alert send failed (%s): %s", getattr(send, '__name__', 'send'), e)
+    return delivered
+
+
 def _send_pending_alerts(pending):
-    """Send alerts returned by _check_env_alerts. Call only after the commit (B-023).
+    """Send alerts returned by the checks. Call only after the commit (B-023).
 
     An alert counts as delivered when at least one channel (ntfy or email) sends
-    it. If none does, the failure is logged at error level and the row's alerted
-    flag is cleared, so the next out-of-range reading (next poll) retries: at most
-    one retry per poll. Returns the keys that were not delivered."""
+    it. If none does, the failure is logged at error level and the alerted flag
+    of every check in it is cleared, so the next poll that still sees the
+    condition retries: at most one retry per poll. Returns the keys that were
+    not delivered."""
     import logging
     log = logging.getLogger(__name__)
     failed = []
     for item in pending or ():
-        delivered = False
-        for send in (_send_ntfy_alert, _send_alert_email):
-            try:
-                if send(*item['args']):
-                    delivered = True
-            except Exception as e:
-                log.error("alert send failed (%s): %s", getattr(send, '__name__', 'send'), e)
-        if not delivered:
-            log.error("alert not delivered, will retry on the next reading: %s", item['key'])
-            failed.append(item['key'])
+        if not _deliver(*item['args']):
+            log.error("alert not delivered, will retry on the next poll: %s", item['keys'])
+            failed += item['keys']
     if failed:
         try:
             conn = get_db()
             try:
                 conn.executemany(
-                    "UPDATE env_alert_sensor_state SET alerted=0 "
+                    "UPDATE env_alert_sensor_state SET alerted=0, clear_since=NULL "
                     "WHERE chamber_id=? AND sensor_key=? AND parameter=?", failed)
                 conn.commit()
             finally:
@@ -4142,6 +4591,38 @@ def _send_pending_alerts(pending):
         except Exception as e:
             log.error("could not clear alerted flag for retry: %s", e)
     return failed
+
+
+_CHECK_LABELS = {'range': 'Out of range (window)', 'stuck': 'Sensor stuck',
+                 'impossible': 'Impossible value', 'quiet': 'Sensor quiet'}
+
+
+def _alert_state_view(row):
+    """One env_alert_sensor_state row as the settings page shows it (B-029)."""
+    key = row['parameter'] or ''
+    kind, _, param = key.partition(':') if ':' in key else (
+        ('quiet', '', '') if key == 'quiet' else ('range', '', key))
+    detail = row['detail'] or ''
+    if row['alerted'] and not row['streak']:
+        state = 'cleared, waiting to re-arm'
+    elif row['alerted']:
+        state = 'alert sent'
+    elif row['streak'] and kind == 'impossible':
+        state = 'watching'
+    elif row['streak']:
+        state = 'failing, alert not delivered yet'
+    elif detail.startswith('waiting'):
+        state = 'waiting for data'
+    else:
+        state = 'ok'
+    return {'chamber_name': row['chamber_name'], 'sensor_name': row['sensor_name'],
+            'check': _CHECK_LABELS.get(kind, kind),
+            'parameter': _PARAM_NAMES.get(param, param),
+            'state': state, 'detail': detail,
+            'last_value': row['last_value'],
+            'range': (f"{row['range_lo']:g}-{row['range_hi']:g}"
+                      if row['range_lo'] is not None and row['range_hi'] is not None else ''),
+            'updated_at': row['updated_at']}
 
 
 @app.route('/settings/alerts', methods=['GET', 'POST'])
@@ -4170,7 +4651,8 @@ def alert_settings():
             # ntfy test
             if topic:
                 import urllib.request as _ur
-                body = b"MT-1: Temperature 58.0F (ok 65-75F)\nOut of range ~30 min\nLM-001 (Lions Mane)"
+                body = (b"Test Chamber (Test Sensor): Humidity stayed below 85-95% for 90 min\n"
+                        b"Check: out of range for the whole window (test message)")
                 try:
                     req = _ur.Request(f"https://ntfy.sh/{topic}", data=body,
                                       headers={'Title': 'Test Alert - Mushroom Tracker',
@@ -4182,8 +4664,10 @@ def alert_settings():
                     results.append(f'ntfy error: {e}')
             # email test
             if gmail and _get_gmail_password():
-                _send_alert_email('Test Chamber', 'temp', 58.0, 65.0, 75.0,
-                                  'LM-001', 'Lions Mane', 3, 'F')
+                _send_alert_email('Test Alert - Mushroom Tracker',
+                                  'Test Chamber (Test Sensor): Humidity stayed below 85-95% '
+                                  'for 90 min\nCheck: out of range for the whole window '
+                                  '(test message)')
                 results.append('email sent')
             elif gmail:
                 results.append('email skipped — GMAIL_APP_PASSWORD not set')
@@ -4192,18 +4676,22 @@ def alert_settings():
         return redirect(url_for('alert_settings'))
 
     settings = {r['key']: r['value'] for r in conn.execute("SELECT key,value FROM app_settings").fetchall()}
-    alert_state = conn.execute("""
+    rows = conn.execute("""
         SELECT a.*, c.name AS chamber_name,
                COALESCE(g.device_name, a.sensor_key) AS sensor_name
         FROM env_alert_sensor_state a
         JOIN chambers c ON c.id = a.chamber_id
         LEFT JOIN govee_devices g ON g.device_id = a.sensor_key
         WHERE a.sensor_key = ? OR (g.chamber_id = a.chamber_id AND g.enabled = 1)
-        ORDER BY a.updated_at DESC
+        ORDER BY c.name, sensor_name, a.parameter
     """, (UNKNOWN_SENSOR,)).fetchall()   # B-023: per sensor; unmapped sensors not listed
     conn.close()
+    alert_state = [_alert_state_view(r) for r in rows]
+    with _HEALTH_LOCK:
+        health = dict(_POLL_HEALTH)
     return render_template('alert_settings.html', settings=settings,
-                           alert_state=alert_state, gmail_pw_set=bool(_get_gmail_password()))
+                           alert_state=alert_state, gmail_pw_set=bool(_get_gmail_password()),
+                           poll_health=health)
 
 
 # ── Govee CSV Import ──────────────────────────────────────────────────────────
