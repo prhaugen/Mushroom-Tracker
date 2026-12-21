@@ -300,8 +300,6 @@ class EventTests(KioskBase):
             "not an object",
             {**self.ev(bid, "misted"), "uuid": "nope"},
             {**self.ev(bid, "misted"), "ts": "2026-12-21 10:00:00"},
-            self.ev(bid, "misted", ts=utc(timedelta(hours=1))),
-            self.ev(bid, "misted", ts=utc(-timedelta(days=31))),
             {**self.ev(bid, "misted"), "batch_id": "abc"},
             {**self.ev(bid, "misted"), "action": "DROP TABLE"},
             {**self.ev(bid, "misted"), "params": [1]},
@@ -372,6 +370,126 @@ class EventTests(KioskBase):
                       self.ev(bid, "harvest", grams=20))
         self.assertEqual([x["status"] for x in r.get_json()["results"]], ["ok", "ok", "ok"])
         self.assertEqual(self.batch(bid)["status"], "resting")
+
+
+class ReviewFixTests(KioskBase):
+    """Reviewer findings 2026-12-21 (items 1-9)."""
+
+    def test_ts_future_is_retry_and_too_old_is_final(self):
+        bid = self.add_batch("TS-1")
+        r = self.post(self.ev(bid, "misted", ts=utc(timedelta(hours=1))),
+                      self.ev(bid, "misted", ts=utc(-timedelta(days=31)))).get_json()["results"]
+        self.assertEqual([(x["status"], x["error"]["code"]) for x in r],
+                         [("retry", "ts_future"), ("rejected", "ts_too_old")])
+        self.assertEqual(self.count("entry_log"), 0)
+
+    def test_locked_db_gives_retry(self):
+        bid = self.add_batch("BUSY-1")
+        locker = sqlite3.connect(self.db, isolation_level=None)
+        locker.execute("BEGIN IMMEDIATE")
+        try:
+            with mock.patch.object(kiosk_api, "BUSY_MS", 100):
+                res = self.one(self.post(self.ev(bid, "harvest", grams=10)))
+                u = self.client.delete(f"/api/kiosk/events/{uuid.uuid4()}", headers=AUTH)
+        finally:
+            locker.execute("ROLLBACK")
+            locker.close()
+        self.assertEqual((res["status"], res["error"]["code"]), ("retry", "busy"))
+        self.assertEqual(self.count("flushes"), 0)
+        self.assertIn(u.status_code, (404, 503))
+        self.assertTrue(u.is_json)
+
+    def test_unexpected_error_is_json(self):
+        with mock.patch.object(kiosk_api, "_batch_summary", side_effect=RuntimeError("boom")):
+            r = self.client.get("/api/kiosk/batches", headers=AUTH) if self.add_batch("Z-1") else None
+        self.assertEqual((r.status_code, r.get_json()["error"]["code"]), (500, "server_error"))
+
+    def test_end_block_uses_event_day(self):
+        bid = self.add_batch("END-1", status="resting")
+        ts = utc(-timedelta(days=3))
+        day = datetime.fromisoformat(ts[:-1] + "+00:00").astimezone().date().isoformat()
+        self.one(self.post(self.ev(bid, "end:done", ts=ts)))
+        self.assertEqual(self.batch(bid)["block_end_date"], day)
+        self.one(self.post(self.ev(self.add_batch("END-2", status="colonized"), "end:aborted", ts=ts)))
+        self.assertEqual(query(self.db, "SELECT abort_date FROM batches WHERE label='END-2'")[0][0], day)
+
+    def test_log_keeps_device_ts_and_after(self):
+        bid = self.add_batch("LOG-1", total_flushes=0, total_yield_g=0)
+        ts = utc(-timedelta(minutes=1))
+        self.one(self.post(self.ev(bid, "harvest", ts=ts, grams=25)))
+        values = json.loads(query(self.db, "SELECT values_json FROM entry_log")[0][0])
+        self.assertEqual(values["device_ts"], ts)
+        self.assertEqual(values["after"], {"total_flushes": 1, "total_yield_g": 25, "status": "resting"})
+
+    def test_replayed_harvest_matching_a_flush_is_refused(self):
+        bid = self.add_batch("REP-1", status="fruiting")
+        ts = utc(-timedelta(days=1))
+        day = datetime.fromisoformat(ts[:-1] + "+00:00").astimezone().date().isoformat()
+        conn = sqlite3.connect(self.db)
+        conn.execute("INSERT INTO flushes (batch_id, flush_number, harvest_date, fresh_weight_g) "
+                     "VALUES (?, 1, ?, 250)", (bid,  day))   # logged on the PC meanwhile
+        conn.commit()
+        conn.close()
+        res = self.one(self.post(self.ev(bid, "harvest", ts=ts, grams=250)))
+        self.assertEqual(res["error"]["code"], "possible_duplicate")
+        self.assertEqual(self.count("flushes"), 1)
+        # A live (not replayed) harvest of the same weight is allowed.
+        self.assertEqual(self.one(self.post(self.ev(bid, "harvest", grams=250)))["status"], "ok")
+
+    def test_undo_refused_after_pc_flush_edit(self):
+        bid = self.add_batch("PC-1", status="fruiting", total_flushes=0, total_yield_g=0)
+        uid = self.one(self.post(self.ev(bid, "harvest", grams=300)))["uuid"]
+        conn = sqlite3.connect(self.db)   # what /flush/<id>/edit does: weight + totals, no entry_log
+        conn.execute("UPDATE flushes SET fresh_weight_g=320")
+        conn.execute("UPDATE batches SET total_yield_g=320 WHERE id=?", (bid,))
+        conn.commit()
+        conn.close()
+        r = self.client.delete(f"/api/kiosk/events/{uid}", headers=AUTH)
+        self.assertEqual((r.status_code, r.get_json()["error"]["code"]), (409, "undo_refused"))
+        b = self.batch(bid)
+        self.assertEqual((b["total_flushes"], b["total_yield_g"]), (1, 320))
+
+    def test_undo_refused_after_pc_flush_delete(self):
+        bid = self.add_batch("PC-2", status="fruiting")
+        uid = self.one(self.post(self.ev(bid, "harvest", grams=40)))["uuid"]
+        conn = sqlite3.connect(self.db)
+        conn.execute("DELETE FROM flushes")
+        conn.commit()
+        conn.close()
+        self.assertEqual(self.client.delete(f"/api/kiosk/events/{uid}", headers=AUTH).status_code, 409)
+
+    def test_undo_refused_after_pc_date_edit(self):
+        bid = self.add_batch("PC-3", status="resting")
+        uid = self.one(self.post(self.ev(bid, "set:pinning")))["uuid"]
+        conn = sqlite3.connect(self.db)
+        conn.execute("UPDATE batches SET pinning_started_at='2026-01-02' WHERE id=?", (bid,))
+        conn.commit()
+        conn.close()
+        self.assertEqual(self.client.delete(f"/api/kiosk/events/{uid}", headers=AUTH).status_code, 409)
+
+    def test_chamber_options_ascii_and_capped(self):
+        conn = sqlite3.connect(self.db)
+        for i in range(12):
+            conn.execute("INSERT INTO chambers (name) VALUES (?)", (f"Tent \u00e9t\u00e9 \u2013 {i} " + "x" * 40,))
+        conn.commit()
+        conn.close()
+        bid = self.add_batch("CH-1", status="colonizing", chamber_id=None)
+        r = self.client.get(f"/api/kiosk/batches/{bid}", headers=AUTH)
+        self.assertLess(len(r.data), 8192)
+        opts = r.get_json()["actions"][0]["input"]["options"]
+        self.assertEqual(len(opts), 8)
+        self.assertTrue(opts[2]["label"].startswith("Tent ete - 0"))
+        self.assertLessEqual(max(len(o["label"]) for o in opts), 16)
+        self.assertNotIn(b"\\u", r.data)
+
+    def test_writes_need_a_token(self):
+        self.assertEqual(self.client.post("/api/kiosk/events", json={"events": []}).status_code, 401)
+        self.assertEqual(self.client.delete(f"/api/kiosk/events/{uuid.uuid4()}").status_code, 401)
+
+    def test_write_rate_limit(self):
+        with mock.patch.object(kiosk_api, "RATE_PER_MIN", 1):
+            self.post(raw='{"events": []}')
+            self.assertEqual(self.post(raw='{"events": []}').status_code, 429)
 
 
 class UndoTests(KioskBase):
@@ -464,10 +582,16 @@ class FirmwareTests(KioskBase):
         d = self.client.get("/api/kiosk/firmware?current=0.1.0", headers=AUTH).get_json()
         self.assertEqual((d["version"], d["update"]), (None, False))
 
+    def settle(self, *names):
+        old = datetime.now().timestamp() - 120
+        for n in names:
+            os.utime(self.fw / n, (old, old))
+
     def test_latest_and_download(self):
         (self.fw / "kiosk-0.2.0.bin").write_bytes(b"old")
         (self.fw / "kiosk-0.10.0.bin").write_bytes(b"newest image")
         (self.fw / "notes.txt").write_text("ignored")
+        self.settle("kiosk-0.2.0.bin", "kiosk-0.10.0.bin")
         d = self.client.get("/api/kiosk/firmware?current=0.9.3", headers=AUTH).get_json()
         self.assertEqual(d["version"], "0.10.0")
         self.assertTrue(d["update"])
@@ -478,6 +602,21 @@ class FirmwareTests(KioskBase):
         r.close()
         self.assertFalse(self.client.get("/api/kiosk/firmware?current=0.10.0",
                                          headers=AUTH).get_json()["update"])
+
+    def test_file_being_copied_is_not_offered(self):
+        (self.fw / "kiosk-0.2.0.bin").write_bytes(b"old")
+        self.settle("kiosk-0.2.0.bin")
+        (self.fw / "kiosk-0.3.0.bin").write_bytes(b"half")       # just written
+        d = self.client.get("/api/kiosk/firmware?current=0.1.0", headers=AUTH).get_json()
+        self.assertEqual(d["version"], "0.2.0")
+
+    def test_bad_current_never_updates(self):
+        (self.fw / "kiosk-0.2.0.bin").write_bytes(b"x")
+        self.settle("kiosk-0.2.0.bin")
+        for cur in ("", "v1.0", "1.0", "1.0.0.0", "1.0.0\n"):
+            d = self.client.get("/api/kiosk/firmware", query_string={"current": cur},
+                                headers=AUTH).get_json()
+            self.assertFalse(d["update"], cur)
 
     def test_download_needs_token_and_valid_name(self):
         (self.fw / "kiosk-1.0.0.bin").write_bytes(b"x")

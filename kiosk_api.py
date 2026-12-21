@@ -30,6 +30,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from flask import Blueprint, Response, request, send_file
+from werkzeug.exceptions import HTTPException
 
 import lifecycle
 import mushroom_tracker as _mt
@@ -49,10 +50,14 @@ TEXT_CHARS = 60
 RATE_PER_MIN = 120
 FUTURE_SKEW = timedelta(minutes=5)
 MAX_AGE = timedelta(days=30)
+BUSY_MS = 10000              # wait this long for the web app's write lock
 UNDO_WINDOW_S = 120          # server side; the kiosk shows Undo for 10 s
-FW_NAME_RE = re.compile(r"^kiosk-(\d+)\.(\d+)\.(\d+)\.bin$")
-VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
-ACTION_RE = re.compile(r"^[a-z_]+(:[a-z_]+)?$")
+REPLAY_AFTER = timedelta(minutes=10)   # older events came from the offline queue
+FW_SETTLE_S = 30             # a firmware file must be unchanged this long to be offered
+MAX_CHAMBER_OPTIONS = 8
+FW_NAME_RE = re.compile(r"kiosk-([0-9]+)\.([0-9]+)\.([0-9]+)\.bin")
+VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+ACTION_RE = re.compile(r"[a-z_]+(:[a-z_]+)?")
 
 
 # ── Responses ─────────────────────────────────────────────────────────────────
@@ -85,6 +90,18 @@ def ascii_text(text, limit=None):
         return cut[:end + 1]
     space = cut.rfind(" ", 0, limit - 3)
     return (cut[:space] if space > 0 else cut[:limit - 3]).rstrip(",;:") + "..."
+
+
+@bp.errorhandler(Exception)
+def _unexpected(exc):
+    """Every kiosk error is JSON, never Flask's HTML page."""
+    if isinstance(exc, HTTPException):
+        return _err(exc.code or 500, "http_error", exc.description or exc.name)
+    if isinstance(exc, sqlite3.OperationalError):
+        log.warning("kiosk: database busy: %s", exc)
+        return _err(503, "busy", "Tracker database is busy; try again.")
+    log.exception("kiosk: unexpected error")
+    return _err(500, "server_error", "Server error; try again later.")
 
 
 # ── Auth and rate limit ───────────────────────────────────────────────────────
@@ -168,9 +185,9 @@ def db_path():
 
 
 def _connect():
-    conn = sqlite3.connect(str(db_path()), timeout=10, isolation_level=None)
+    conn = sqlite3.connect(str(db_path()), timeout=BUSY_MS / 1000, isolation_level=None)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute(f"PRAGMA busy_timeout={int(BUSY_MS)}")
     return conn
 
 
@@ -328,7 +345,9 @@ def batch_detail(batch_id):
             return _err(404, "not_found", "No such block.")
         note = conn.execute("SELECT body FROM batch_notes WHERE batch_id=? "
                             "ORDER BY id DESC LIMIT 1", (batch_id,)).fetchone()
-        chambers = _mt.fruiting_chambers(conn) if b["status"] == "colonizing" else ()
+        chambers = ([{"id": ch["id"], "name": ascii_text(ch["name"], 16)}
+                     for ch in _mt.fruiting_chambers(conn)][:MAX_CHAMBER_OPTIONS]
+                    if b["status"] == "colonizing" else ())
     finally:
         conn.close()
     open_ = b["status"] in lifecycle.OPEN_STATES
@@ -346,18 +365,25 @@ def _utc_now():
     return datetime.now(timezone.utc)
 
 
+class CodedError(EntryError):
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
 def _parse_ts(raw):
+    """ts_future: keep the event and retry (a clock problem). ts_too_old: final."""
     if not isinstance(raw, str) or not raw.endswith("Z"):
-        raise EntryError("ts must be UTC like 2026-12-21T14:05:00Z.")
+        raise CodedError("ts must be UTC like 2026-12-21T14:05:00Z.", "invalid_field")
     try:
         ts = datetime.fromisoformat(raw[:-1] + "+00:00")
     except ValueError:
-        raise EntryError("ts must be UTC like 2026-12-21T14:05:00Z.")
+        raise CodedError("ts must be UTC like 2026-12-21T14:05:00Z.", "invalid_field")
     now = _utc_now()
     if ts > now + FUTURE_SKEW:
-        raise EntryError("ts is in the future; check the kiosk clock.")
+        raise CodedError("ts is in the future; check the kiosk clock.", "ts_future")
     if ts < now - MAX_AGE:
-        raise EntryError("ts is more than 30 days old.")
+        raise CodedError("ts is more than 30 days old.", "ts_too_old")
     return ts
 
 
@@ -386,7 +412,7 @@ def _run_event(conn, ev):
             return {**result, "status": "duplicate", "message": "Already saved."}
         ts = _parse_ts(ev.get("ts"))
         action = ev.get("action")
-        if not isinstance(action, str) or not ACTION_RE.match(action):
+        if not isinstance(action, str) or not ACTION_RE.fullmatch(action):
             raise EntryError("action is missing or malformed.")
         params = ev.get("params") or {}
         if not isinstance(params, dict):
@@ -400,16 +426,23 @@ def _run_event(conn, ev):
             return {**result, "status": "rejected",
                     "error": {"code": "not_found", "message": "No such block."}}
         day = ts.astimezone().date().isoformat()     # PC-local date of the tap
-        message, _ = lifecycle.apply(conn, batch, action, params, day, token)
+        replay = ts < _utc_now() - REPLAY_AFTER
+        message, _ = lifecycle.apply(conn, batch, action, params, day, token,
+                                     meta={"device_ts": ev.get("ts")}, replay=replay)
         return {**result, "status": "ok", "message": ascii_text(message, 80)}
     except AlreadySaved:
         return {**result, "status": "duplicate", "message": "Already saved."}
-    except lifecycle.InvalidTransition as exc:
-        return {**result, "status": "rejected",
-                "error": {"code": exc.code, "message": ascii_text(exc, 80)}}
     except EntryError as exc:
-        return {**result, "status": "rejected",
-                "error": {"code": "invalid_field", "message": ascii_text(exc, 80)}}
+        code = getattr(exc, "code", "invalid_field")
+        status = "retry" if code == "ts_future" else "rejected"
+        return {**result, "status": status,
+                "error": {"code": code, "message": ascii_text(exc, 80)}}
+    except sqlite3.Error as exc:
+        # Nothing was written for this event (its transaction rolled back): the
+        # kiosk keeps it and sends it again.
+        log.warning("kiosk: event %s not saved: %s", uid, exc)
+        return {**result, "status": "retry",
+                "error": {"code": "busy", "message": "Tracker busy; will retry."}}
 
 
 @bp.post("/events")
@@ -459,6 +492,8 @@ def undo_event(raw_uuid):
             return _err(409, "undo_expired", "Too late to undo here; fix it on the PC.")
         try:
             message, _ = lifecycle.undo(conn, entry, f"kiosk-undo:{uid}")
+        except sqlite3.Error:
+            return _err(503, "busy", "Tracker busy; try undo again.")
         except AlreadySaved:
             return _json({"uuid": uid, "status": "duplicate", "message": "Already undone."})
         except EntryError as exc:
@@ -501,9 +536,11 @@ def latest_firmware():
     if d is None or not d.is_dir():
         return None
     best = None
+    settled = time.time() - FW_SETTLE_S
     for p in d.iterdir():
-        m = FW_NAME_RE.match(p.name)
-        if m and p.is_file():
+        m = FW_NAME_RE.fullmatch(p.name)
+        # Skip a file still being copied in: offer it once it has sat unchanged.
+        if m and p.is_file() and p.stat().st_mtime <= settled:
             ver = tuple(int(x) for x in m.groups())
             if best is None or ver > best[0]:
                 best = (ver, p)
@@ -518,15 +555,20 @@ def firmware():
         return _json({"version": None, "update": False})
     ver, path = best
     version = ".".join(map(str, ver))
-    cur = tuple(int(x) for x in current.split(".")) if VERSION_RE.match(current) else None
+    if not VERSION_RE.fullmatch(current):
+        # Never offer an update to a kiosk that can't say what it runs: it would
+        # reflash on every check.
+        return _json({"version": version, "update": False,
+                      "error": {"code": "invalid_field", "message": "current must be X.Y.Z"}})
+    cur = tuple(int(x) for x in current.split("."))
     sha, size = _sha256(path)
-    return _json({"version": version, "update": cur is None or ver > cur,
+    return _json({"version": version, "update": ver > cur,
                   "url": f"/api/kiosk/firmware/{version}.bin", "sha256": sha, "size": size})
 
 
 @bp.get("/firmware/<version>.bin")
 def firmware_bin(version):
-    if not VERSION_RE.match(version):
+    if not VERSION_RE.fullmatch(version):
         return _err(404, "not_found", "No such firmware.")
     d = firmware_dir()
     path = d / f"kiosk-{version}.bin" if d else None

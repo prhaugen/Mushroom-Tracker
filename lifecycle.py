@@ -112,31 +112,48 @@ def check_allowed(batch, action):
                                 f"'{label}' is not allowed now.")
 
 
-def apply(conn, batch, action, params, day, token, source="kiosk"):
+def apply(conn, batch, action, params, day, token, source="kiosk", meta=None, replay=False):
     """Run one action. Returns (message, entry_log id). Raises EntryError
-    (or InvalidTransition / AlreadySaved) and writes nothing on failure."""
+    (or InvalidTransition / AlreadySaved) and writes nothing on failure.
+    meta is logged with the entry (the kiosk sends device_ts); replay marks an
+    event sent late from the kiosk's offline queue."""
     check_allowed(batch, action)
     bid = batch["id"]
     if action == "move_to_fruiting":
         return quick_entry.move_to_fruiting(
             conn, {"batch_id": bid, "chamber_id": params.get("chamber_id"),
-                   "date": day, "form_token": token}, source=source)
+                   "date": day, "form_token": token}, source=source, meta=meta)
     if action == "harvest":
+        if replay:
+            _refuse_repeat_harvest(conn, batch, params.get("grams"), day)
         return quick_entry.log_harvest(
             conn, {"batch_id": bid, "weight_g": params.get("grams"),
-                   "harvest_date": day, "form_token": token}, source=source)
+                   "harvest_date": day, "form_token": token}, source=source, meta=meta)
     if action.startswith("end:"):
         return quick_entry.end_block(
             conn, {"batch_id": bid, "outcome": action[4:], "note": "",
-                   "form_token": token}, source=source)
+                   "form_token": token}, source=source, meta=meta, day=day)
     if action.startswith("set:"):
-        return _set_status(conn, batch, action[4:], day, token, source)
+        return _set_status(conn, batch, action[4:], day, token, source, meta)
     if action in CARE_ACTIONS:
-        return _care(conn, batch, action, day, token, source)
+        return _care(conn, batch, action, day, token, source, meta)
     raise InvalidTransition(f"Unknown action '{action}'.")
 
 
-def _set_status(conn, batch, new_status, day, token, source):
+def _refuse_repeat_harvest(conn, batch, grams, day):
+    """A queued harvest sent late may already have been logged another way (the PC
+    or the phone): the same block, day and weight is refused, not counted twice."""
+    try:
+        g = float(grams)
+    except (TypeError, ValueError):
+        return          # log_harvest rejects it with the proper message
+    if conn.execute("SELECT 1 FROM flushes WHERE batch_id=? AND harvest_date=? "
+                    "AND ABS(fresh_weight_g - ?) < 0.05", (batch["id"], day, g)).fetchone():
+        raise InvalidTransition(f"{batch['label']} already has a {g:g} g harvest on {day}.",
+                                "possible_duplicate")
+
+
+def _set_status(conn, batch, new_status, day, token, source, meta=None):
     col, keep_existing = _STATUS_DATES[new_status]
 
     def work(c):
@@ -154,13 +171,13 @@ def _set_status(conn, batch, new_status, day, token, source):
         values = {"batch_id": b["id"], "previous_status": b["status"], **updates,
                   "date": day, "before": before}
         log_id = quick_entry._log_entry(c, "status", b["label"], values,
-                                        {"batches": [b["id"]]}, token, source)
+                                        {"batches": [b["id"]]}, token, source, meta)
         return f"{b['label']} marked {new_status}", log_id
 
     return quick_entry._run_tx(conn, work)
 
 
-def _care(conn, batch, action, day, token, source):
+def _care(conn, batch, action, day, token, source, meta=None):
     text = CARE_ACTIONS[action][1]
 
     def work(c):
@@ -169,7 +186,7 @@ def _care(conn, batch, action, day, token, source):
                         (b["id"], f"{text} ({source}, {day})"))
         values = {"batch_id": b["id"], "care": action, "date": day}
         log_id = quick_entry._log_entry(c, "care", b["label"], values,
-                                        {"batch_notes": [cur.lastrowid]}, token, source)
+                                        {"batch_notes": [cur.lastrowid]}, token, source, meta)
         return f"{b['label']}: {text.lower()}", log_id
 
     return quick_entry._run_tx(conn, work)
@@ -203,11 +220,23 @@ def undo(conn, entry, token, source="kiosk"):
         b = c.execute("SELECT * FROM batches WHERE id=?", (batch_id,)).fetchone()
         if b is None:
             raise UndoRefused("That block is no longer in the tracker.")
-        if "status" in values and b["status"] != values["status"]:
-            raise UndoRefused(f"{b['label']} changed since; undo it on the PC.")
         before = values.get("before")
-        if entry["action"] != "care" and not before:
+        after = values.get("after")
+        if entry["action"] != "care" and not (before and after):
             raise UndoRefused("This entry has no saved before-values; undo it on the PC.")
+        # Pages on the PC write no entry_log row: compare every column this entry
+        # wrote with what is there now, so a fix made since is never overwritten.
+        if after and any(b[col] != val for col, val in after.items()):
+            raise UndoRefused(f"{b['label']} changed since; undo it on the PC.")
+        for table in ("flushes", "batch_notes"):
+            for rid in row_ids.get(table, ()):
+                if not c.execute(f"SELECT 1 FROM {table} WHERE id=?", (rid,)).fetchone():
+                    raise UndoRefused(f"{b['label']} changed since; undo it on the PC.")
+        if entry["action"] == "harvest":
+            f = c.execute("SELECT fresh_weight_g FROM flushes WHERE id=?",
+                          (row_ids["flushes"][0],)).fetchone()
+            if f["fresh_weight_g"] != values.get("weight_g"):
+                raise UndoRefused(f"{b['label']} harvest was edited since; undo it on the PC.")
         if before:
             sql = ", ".join(f"{k}=?" for k in before)
             c.execute(f"UPDATE batches SET {sql} WHERE id=?", (*before.values(), batch_id))

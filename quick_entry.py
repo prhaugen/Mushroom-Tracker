@@ -154,8 +154,18 @@ def _connect_ro():
     return conn
 
 
-def _log_entry(conn, action, label, values, row_ids, token, source="quick"):
-    """source is 'quick' for the phone page, 'kiosk' for the grow-room kiosk (B-032)."""
+def _log_entry(conn, action, label, values, row_ids, token, source="quick", meta=None):
+    """source is 'quick' for the phone page, 'kiosk' for the grow-room kiosk (B-032).
+    B-032: when values has "before", the same batch columns as written are added as
+    "after" (read inside the same transaction), so an undo can check that nothing
+    else changed them since. meta (e.g. the kiosk's device_ts) is merged into values."""
+    if values.get("before") and values.get("batch_id") is not None:
+        cols = list(values["before"])
+        row = conn.execute(f"SELECT {', '.join(cols)} FROM batches WHERE id=?",
+                           (values["batch_id"],)).fetchone()
+        values["after"] = {col: row[i] for i, col in enumerate(cols)} if row else None
+    if meta:
+        values.update(meta)
     cur = conn.execute(
         "INSERT INTO entry_log (action, batch_label, values_json, row_ids_json, source, form_token) "
         "VALUES (?,?,?,?,?,?)",
@@ -414,7 +424,7 @@ def _days_between(start, end):
         return None
 
 
-def move_to_fruiting(conn, form, source="quick"):
+def move_to_fruiting(conn, form, source="quick", meta=None):
     """B-010: a colonizing block leaves the incubator for a fruiting chamber."""
     token = _form_token(form)
     # A resubmitted move would otherwise fail the 'colonizing' check below;
@@ -469,7 +479,7 @@ def move_to_fruiting(conn, form, source="quick"):
                                        "targets_source": b["targets_source"]},
                   "targets": t, "colonization_days": col_days, "before": before}
         log_id = _log_entry(c, "move_to_fruiting", b["label"], values,
-                            {"batches": [b["id"]]}, token, source)
+                            {"batches": [b["id"]]}, token, source, meta)
         days_text = f" after {col_days} days colonizing" if col_days is not None else ""
         if t.get("kept_manual"):
             tt = " / ".join(x for x in (
@@ -483,7 +493,7 @@ def move_to_fruiting(conn, form, source="quick"):
     return _run_tx(conn, work)
 
 
-def log_harvest(conn, form, source="quick"):
+def log_harvest(conn, form, source="quick", meta=None):
     batch = _open_batch(conn, form.get("batch_id"))
     weight_g = _grams(form.get("weight_g"), "Harvest")
     day = _date(form.get("harvest_date"))
@@ -504,13 +514,14 @@ def log_harvest(conn, form, source="quick"):
                   "harvest_date": day, "status": "resting", "previous_status": b["status"],
                   "before": before}
         log_id = _log_entry(c, "harvest", b["label"], values,
-                            {"flushes": [cur.lastrowid], "batches": [b["id"]]}, token, source)
+                            {"flushes": [cur.lastrowid], "batches": [b["id"]]}, token, source, meta)
         return f"{b['label']} flush #{flush_num}: {weight_g:g} g", log_id
 
     return _run_tx(conn, work)
 
 
-def end_block(conn, form, photo=None, source="quick"):
+def end_block(conn, form, photo=None, source="quick", meta=None, day=None):
+    """day: the date to record (default today); the kiosk passes the tap's date."""
     batch = _open_batch(conn, form.get("batch_id"))
     outcome = form.get("outcome")
     if outcome not in CLOSED_STATUSES:
@@ -534,7 +545,7 @@ def end_block(conn, form, photo=None, source="quick"):
 
     def work(c):
         b = _still_open(c, batch["id"])
-        today = str(date.today())
+        today = day or str(date.today())
         before = before_image(b, END_COLUMNS)
         # Mirrors batch_update for the three closing statuses.
         updates = {"status": outcome}
@@ -560,7 +571,7 @@ def end_block(conn, form, photo=None, source="quick"):
         row_ids = {"batches": [b["id"]]}
         if note_ids:
             row_ids["batch_notes"] = note_ids
-        log_id = _log_entry(c, "block_ended", b["label"], values, row_ids, token, source)
+        log_id = _log_entry(c, "block_ended", b["label"], values, row_ids, token, source, meta)
         return f"{b['label']} marked {outcome}", log_id
 
     try:
