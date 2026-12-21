@@ -154,11 +154,13 @@ def _connect_ro():
     return conn
 
 
-def _log_entry(conn, action, label, values, row_ids, token):
+def _log_entry(conn, action, label, values, row_ids, token, source="quick"):
+    """source is 'quick' for the phone page, 'kiosk' for the grow-room kiosk (B-032)."""
     cur = conn.execute(
         "INSERT INTO entry_log (action, batch_label, values_json, row_ids_json, source, form_token) "
-        "VALUES (?,?,?,?, 'quick', ?)",
-        (action, label, json.dumps(values, sort_keys=True), json.dumps(row_ids, sort_keys=True), token))
+        "VALUES (?,?,?,?,?,?)",
+        (action, label, json.dumps(values, sort_keys=True), json.dumps(row_ids, sort_keys=True),
+         source, token))
     return cur.lastrowid
 
 
@@ -393,6 +395,18 @@ def targets_text(t):
     return text
 
 
+def before_image(row, columns):
+    """B-032: the batch columns an action is about to change, as they were. Logged in
+    values_json["before"] so the kiosk's undo can restore exactly what was there."""
+    return {col: row[col] for col in columns}
+
+
+MOVE_COLUMNS = ("chamber_id", "status", "colonization_end_date", "fruiting_start_date",
+                "target_temp_f", "target_humidity_rh", "targets_source")
+HARVEST_COLUMNS = ("total_flushes", "total_yield_g", "status")
+END_COLUMNS = ("status", "block_end_date", "contamination_flag", "abort_flag", "abort_date")
+
+
 def _days_between(start, end):
     try:
         return (date.fromisoformat(end[:10]) - date.fromisoformat(start[:10])).days
@@ -400,7 +414,7 @@ def _days_between(start, end):
         return None
 
 
-def move_to_fruiting(conn, form):
+def move_to_fruiting(conn, form, source="quick"):
     """B-010: a colonizing block leaves the incubator for a fruiting chamber."""
     token = _form_token(form)
     # A resubmitted move would otherwise fail the 'colonizing' check below;
@@ -438,6 +452,7 @@ def move_to_fruiting(conn, form):
                  "targets_source": "manual", "kept_manual": True}
         else:
             t = resolve_targets(b["species"], tent, _species_rows(c))
+        before = before_image(b, MOVE_COLUMNS)
         c.execute("""UPDATE batches SET chamber_id=?, status='colonized',
                      colonization_end_date=?, fruiting_start_date=?,
                      target_temp_f=?, target_humidity_rh=?, targets_source=?
@@ -452,9 +467,9 @@ def move_to_fruiting(conn, form):
                   "previous_targets": {"target_temp_f": b["target_temp_f"],
                                        "target_humidity_rh": b["target_humidity_rh"],
                                        "targets_source": b["targets_source"]},
-                  "targets": t, "colonization_days": col_days}
+                  "targets": t, "colonization_days": col_days, "before": before}
         log_id = _log_entry(c, "move_to_fruiting", b["label"], values,
-                            {"batches": [b["id"]]}, token)
+                            {"batches": [b["id"]]}, token, source)
         days_text = f" after {col_days} days colonizing" if col_days is not None else ""
         if t.get("kept_manual"):
             tt = " / ".join(x for x in (
@@ -468,7 +483,7 @@ def move_to_fruiting(conn, form):
     return _run_tx(conn, work)
 
 
-def log_harvest(conn, form):
+def log_harvest(conn, form, source="quick"):
     batch = _open_batch(conn, form.get("batch_id"))
     weight_g = _grams(form.get("weight_g"), "Harvest")
     day = _date(form.get("harvest_date"))
@@ -476,6 +491,7 @@ def log_harvest(conn, form):
 
     def work(c):
         b = _still_open(c, batch["id"])
+        before = before_image(b, HARVEST_COLUMNS)
         flush_num = (b["total_flushes"] or 0) + 1
         # Mirrors flush_add: insert the flush, then set totals and status 'resting'.
         cur = c.execute("""INSERT INTO flushes
@@ -485,15 +501,16 @@ def log_harvest(conn, form):
         c.execute("UPDATE batches SET total_flushes=?, total_yield_g=total_yield_g+?, "
                   "status='resting' WHERE id=?", (flush_num, weight_g, b["id"]))
         values = {"batch_id": b["id"], "flush_number": flush_num, "weight_g": weight_g,
-                  "harvest_date": day, "status": "resting", "previous_status": b["status"]}
+                  "harvest_date": day, "status": "resting", "previous_status": b["status"],
+                  "before": before}
         log_id = _log_entry(c, "harvest", b["label"], values,
-                            {"flushes": [cur.lastrowid], "batches": [b["id"]]}, token)
+                            {"flushes": [cur.lastrowid], "batches": [b["id"]]}, token, source)
         return f"{b['label']} flush #{flush_num}: {weight_g:g} g", log_id
 
     return _run_tx(conn, work)
 
 
-def end_block(conn, form, photo=None):
+def end_block(conn, form, photo=None, source="quick"):
     batch = _open_batch(conn, form.get("batch_id"))
     outcome = form.get("outcome")
     if outcome not in CLOSED_STATUSES:
@@ -518,6 +535,7 @@ def end_block(conn, form, photo=None):
     def work(c):
         b = _still_open(c, batch["id"])
         today = str(date.today())
+        before = before_image(b, END_COLUMNS)
         # Mirrors batch_update for the three closing statuses.
         updates = {"status": outcome}
         if outcome == "done" and not b["block_end_date"]:
@@ -537,11 +555,12 @@ def end_block(conn, form, photo=None):
             ncur = c.execute("INSERT INTO batch_notes (batch_id, body) VALUES (?,?)", (b["id"], body))
             note_ids.append(ncur.lastrowid)
         values = {"batch_id": b["id"], "previous_status": b["status"], **updates,
-                  "note": note or None, "photo": photo_path.name if photo_path else None}
+                  "note": note or None, "photo": photo_path.name if photo_path else None,
+                  "before": before}
         row_ids = {"batches": [b["id"]]}
         if note_ids:
             row_ids["batch_notes"] = note_ids
-        log_id = _log_entry(c, "block_ended", b["label"], values, row_ids, token)
+        log_id = _log_entry(c, "block_ended", b["label"], values, row_ids, token, source)
         return f"{b['label']} marked {outcome}", log_id
 
     try:
