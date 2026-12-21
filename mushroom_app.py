@@ -44,6 +44,8 @@ from species_targets import (timeline_index, timeline_for,  # B-017: species_db 
 app.register_blueprint(_quick_bp)
 from labels import bp as _labels_bp  # B-026 printable labels
 app.register_blueprint(_labels_bp)
+import kiosk_api as _kiosk_api  # B-032 grow-room kiosk API
+app.register_blueprint(_kiosk_api.bp)
 
 # B-012: keyed by species_targets.normalize(name), so the batch form's JS (which
 # normalises the same way) and the server agree on "Lion's Mane" -> 'lions mane'.
@@ -90,6 +92,11 @@ def _lookup_timeline(species_name: str | None, conn=None):
 
 DB_PATH_PROD    = Path(__file__).parent / "mushroom_data.db"
 DB_PATH_SANDBOX = Path(__file__).parent / "mushroom_data_sandbox.db"
+
+# B-032: the kiosk API always uses production; lambdas so tests can patch the path.
+_kiosk_api.configure(prod_db=lambda: DB_PATH_PROD,
+                     harvest_forecast=lambda conn: _build_harvest_forecast(conn),
+                     timeline=lambda species, conn: _lookup_timeline(species, conn))
 
 
 def active_db_path():
