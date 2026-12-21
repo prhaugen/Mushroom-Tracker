@@ -11,6 +11,7 @@
 #include "config.h"
 #include "evqueue.h"
 #include "ota.h"
+#include "touch.h"
 #include "secrets.h"
 #ifdef USE_HUBCLIENT
 #include <HubClient.h>
@@ -208,7 +209,7 @@ static String statusPage() {
              "<a class=hublink href='/hub'>&larr; House Hub</a><h3>Mushroom kiosk</h3><pre>";
   s += "firmware " FW_VERSION "\nhost " + hostname + "\nip " + netIp() + "\nrssi " + String(rssi) +
        "\nserver " + baseUrl + (serverOk ? " ok" : " unreachable") + "\nqueued " +
-       String(queueDepth()) + (queueOnSd() ? " (SD)" : " (NVS)") + "\nota " + otaStatus() + "</pre>";
+       String(queueDepth()) + (queueOnSd() ? " (SD)" : " (NVS)") + "\nota " + otaStatus() + "\ntouch " + touchDebug() + "</pre>";
   return s;
 }
 

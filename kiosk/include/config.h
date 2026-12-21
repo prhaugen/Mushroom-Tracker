@@ -2,7 +2,7 @@
 #pragma once
 
 #ifndef FW_VERSION
-#define FW_VERSION "0.1.4"          // bump for every OTA release (semver, X.Y.Z)
+#define FW_VERSION "0.1.5"          // bump for every OTA release (semver, X.Y.Z)
 #endif
 
 // ── Panel ──────────────────────────────────────────────────────────────────
@@ -57,6 +57,7 @@
 #define TOUCH_RELEASE_READS  2      // consecutive empty reads before a release counts
 #define TOUCH_STUCK_MS   15000      // a press that never moves for this long is ignored (condensation)
 #define CAL_INSET           20      // crosshair distance from the corners
+#define TOUCH_CHECK_PX      15      // centre check after calibrating: max error
 
 // ── Backlight ──────────────────────────────────────────────────────────────
 #define BL_MIN        30            // brightness in a dark room (0-255)

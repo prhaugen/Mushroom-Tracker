@@ -9,3 +9,4 @@ bool touchCalibrated();
 bool touchRead(int16_t& x, int16_t& y);  // debounced, calibrated screen point
 bool touchRawPressed();                  // any valid press right now (boot gesture)
 void touchCalibrate();                   // full-screen crosshair routine; saves to NVS
+String touchDebug();                     // calibration and last press, for the status page
