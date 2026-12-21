@@ -2,7 +2,7 @@
 #pragma once
 
 #ifndef FW_VERSION
-#define FW_VERSION "0.1.5"          // bump for every OTA release (semver, X.Y.Z)
+#define FW_VERSION "0.1.6"          // bump for every OTA release (semver, X.Y.Z)
 #endif
 
 // ── Panel ──────────────────────────────────────────────────────────────────

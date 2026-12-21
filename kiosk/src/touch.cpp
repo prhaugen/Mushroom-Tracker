@@ -3,11 +3,15 @@
 #include "config.h"
 #include "display.h"
 
+// 3x3 grid calibration. This panel is not linear across its width (the centre
+// reads well toward one edge), so each axis gets two segments: edge-centre-edge.
 struct Cal {
   uint8_t swap;          // raw X follows screen Y
-  int16_t xr0, xr1;      // raw at screen x = CAL_INSET and x = W-1-CAL_INSET
-  int16_t yr0, yr1;      // raw at screen y = CAL_INSET and y = H-1-CAL_INSET
+  int16_t xr[3];         // raw at screen x = CAL_INSET, W/2, W-1-CAL_INSET (column averages)
+  int16_t yr[3];         // raw at screen y = CAL_INSET, H/2, H-1-CAL_INSET (row averages)
 };
+static const int CAL_SX[3] = {CAL_INSET, SCREEN_W / 2, SCREEN_W - 1 - CAL_INSET};
+static const int CAL_SY[3] = {CAL_INSET, SCREEN_H / 2, SCREEN_H - 1 - CAL_INSET};
 static Cal cal;
 static bool haveCal = false;
 static int lastZ = 0;                       // pressure of the last good sample
@@ -55,15 +59,15 @@ static int median5(int* v) {
 static bool sample(int& rx, int& ry) {
   int irq = digitalRead(PIN_TOUCH_IRQ);   // logged only: pressure decides (works even if PENIRQ doesn't)
   digitalWrite(PIN_TOUCH_CS, LOW);
-  int z1 = xfer(0xB3), z2 = xfer(0xC3);
+  int z1 = xfer(0xB1), z2 = xfer(0xC1);   // PD=01: ADC stays on, internal reference off
   int z = z1 + 4095 - z2;
   int xs[5], ys[5];
   // One axis at a time: every switch re-drives the panel, and the first reading
   // after a switch hasn't settled, so it is thrown away.
-  xfer(0xD3);
-  for (int i = 0; i < 5; i++) xs[i] = xfer(0xD3);
-  xfer(0x93);
-  for (int i = 0; i < 5; i++) ys[i] = xfer(0x93);
+  xfer(0xD1);
+  for (int i = 0; i < 5; i++) xs[i] = xfer(0xD1);
+  xfer(0x91);
+  for (int i = 0; i < 5; i++) ys[i] = xfer(0x91);
   xfer(0xD0);                                    // power down, PENIRQ back on
   digitalWrite(PIN_TOUCH_CS, HIGH);
   int mx = median5(xs), my = median5(ys);
@@ -87,15 +91,19 @@ bool touchRawPressed() {
   return sample(x, y);
 }
 
-static int16_t mapAxis(int raw, int r0, int r1, int s0, int s1, int maxv) {
-  long v = s0 + (long)(raw - r0) * (s1 - s0) / (r1 - r0);
+// Two-segment map: the segment is picked by which side of the middle reading the
+// raw value falls on; beyond the outer points the outer segment carries on.
+static int16_t mapAxis(int raw, const int16_t* r, const int* sc, int maxv) {
+  bool firstHalf = (long)(raw - r[1]) * (r[0] - r[1]) > 0;
+  int i = firstHalf ? 0 : 1;
+  long v = sc[i] + (long)(raw - r[i]) * (sc[i + 1] - sc[i]) / (r[i + 1] - r[i]);
   return (int16_t)(v < 0 ? 0 : (v > maxv ? maxv : v));
 }
 
 static void toScreen(int rx, int ry, int16_t& x, int16_t& y) {
   if (cal.swap) { int t = rx; rx = ry; ry = t; }
-  x = mapAxis(rx, cal.xr0, cal.xr1, CAL_INSET, SCREEN_W - 1 - CAL_INSET, SCREEN_W - 1);
-  y = mapAxis(ry, cal.yr0, cal.yr1, CAL_INSET, SCREEN_H - 1 - CAL_INSET, SCREEN_H - 1);
+  x = mapAxis(rx, cal.xr, CAL_SX, SCREEN_W - 1);
+  y = mapAxis(ry, cal.yr, CAL_SY, SCREEN_H - 1);
 }
 
 // ── Debounced read ─────────────────────────────────────────────────────────
@@ -145,8 +153,8 @@ bool touchRead(int16_t& x, int16_t& y) {
 static void loadCal() {
   Preferences p;
   p.begin("kiosk", true);
-  haveCal = p.getBytesLength("touchcal3") == sizeof(Cal) &&
-            p.getBytes("touchcal3", &cal, sizeof(Cal)) == sizeof(Cal);
+  haveCal = p.getBytesLength("touchcal4") == sizeof(Cal) &&
+            p.getBytes("touchcal4", &cal, sizeof(Cal)) == sizeof(Cal);
   p.end();
 }
 
@@ -214,56 +222,62 @@ static void capture(int sx, int sy, int& rx, int& ry, const char* line1, const c
   delay(150);
 }
 
+static bool monotonic(const int16_t* r, int minSpan) {
+  return abs(r[2] - r[0]) >= minSpan && (long)(r[1] - r[0]) * (r[2] - r[1]) > 0;
+}
+
 void touchCalibrate() {
-  const int L = CAL_INSET, R = SCREEN_W - 1 - CAL_INSET, T = CAL_INSET, B = SCREEN_H - 1 - CAL_INSET;
   const char* a = "Press the cross firmly";
   const char* b = "until it turns green";
   for (int round = 1;; round++) {
-    int x[4], y[4];
-    capture(L, T, x[0], y[0], a, b);
-    capture(R, T, x[1], y[1], a, b);
-    capture(L, B, x[2], y[2], a, b);
-    capture(R, B, x[3], y[3], a, b);
-    Cal c;
+    int x[3][3], y[3][3];                        // [row][col], raw
+    for (int r = 0; r < 3; r++)
+      for (int c = 0; c < 3; c++) {
+        char l2[32];
+        snprintf(l2, sizeof l2, "until it turns green (%d of 9)", r * 3 + c + 1);
+        capture(CAL_SX[c], CAL_SY[r], x[r][c], y[r][c], a, l2);
+      }
+    Cal cc;
     // Moving right along the top row: whichever raw axis changed more is screen X.
-    c.swap = abs(y[1] - y[0]) > abs(x[1] - x[0]);
-    if (c.swap)
-      for (int i = 0; i < 4; i++) { int t = x[i]; x[i] = y[i]; y[i] = t; }
-    c.xr0 = (x[0] + x[2]) / 2;
-    c.xr1 = (x[1] + x[3]) / 2;
-    c.yr0 = (y[0] + y[1]) / 2;
-    c.yr1 = (y[2] + y[3]) / 2;
-    Serial.printf("cal swap=%d x %d..%d y %d..%d\n", c.swap, c.xr0, c.xr1, c.yr0, c.yr1);
+    cc.swap = abs(y[0][2] - y[0][0]) > abs(x[0][2] - x[0][0]);
+    if (cc.swap)
+      for (int r = 0; r < 3; r++)
+        for (int c = 0; c < 3; c++) { int t = x[r][c]; x[r][c] = y[r][c]; y[r][c] = t; }
+    for (int i = 0; i < 3; i++) {
+      cc.xr[i] = (x[0][i] + x[1][i] + x[2][i]) / 3;   // column i
+      cc.yr[i] = (y[i][0] + y[i][1] + y[i][2]) / 3;   // row i
+    }
+    Serial.printf("cal swap=%d x %d,%d,%d y %d,%d,%d\n", cc.swap, cc.xr[0], cc.xr[1], cc.xr[2],
+                  cc.yr[0], cc.yr[1], cc.yr[2]);
     const char* why = nullptr;
     char msg[40];
-    if (abs(c.xr1 - c.xr0) < 1000 || abs(c.yr1 - c.yr0) < 800) {
+    if (!monotonic(cc.xr, 800) || !monotonic(cc.yr, 600)) {
       why = "Didn't line up - once more";
     } else {
-      // Check: a tap on the centre must land within TOUCH_CHECK_PX of it.
+      // Check off the grid, down where the tab buttons are.
       Cal keep = cal;
-      bool had = haveCal;
-      cal = c;
+      cal = cc;
+      const int tx = SCREEN_W / 4, ty = SCREEN_H * 3 / 4;
       int rx, ry;
-      capture(SCREEN_W / 2, SCREEN_H / 2, rx, ry, "Last one: press the centre", "to check");
+      capture(tx, ty, rx, ry, "Last one: press the cross", "to check");
       int16_t px, py;
       toScreen(rx, ry, px, py);
-      int err = (int)sqrtf((px - SCREEN_W / 2) * (px - SCREEN_W / 2) + (py - SCREEN_H / 2) * (py - SCREEN_H / 2));
-      Serial.printf("cal check: centre landed at %d,%d (off by %d px)\n", px, py, err);
+      int err = (int)sqrtf((px - tx) * (px - tx) + (py - ty) * (py - ty));
+      Serial.printf("cal check: %d,%d landed at %d,%d (off by %d px)\n", tx, ty, px, py, err);
       tft.fillCircle(px, py, 5, TFT_RED);
       delay(600);
       if (err > TOUCH_CHECK_PX && round < 3) {        // third time: keep it rather than loop forever
         cal = keep;
-        haveCal = had;
         snprintf(msg, sizeof msg, "Off by %d px - once more", err);
         why = msg;
       }
     }
     if (!why) {
-      cal = c;
+      cal = cc;
       haveCal = true;
       Preferences p;
       p.begin("kiosk", false);
-      p.putBytes("touchcal3", &cal, sizeof(Cal));
+      p.putBytes("touchcal4", &cal, sizeof(Cal));
       p.end();
       tft.fillScreen(TFT_BLACK);
       return;
@@ -279,7 +293,8 @@ void touchCalibrate() {
 String touchDebug() {
   char b[160];
   if (!haveCal) return "not calibrated";
-  int n = snprintf(b, sizeof b, "cal swap=%d x %d..%d y %d..%d", cal.swap, cal.xr0, cal.xr1, cal.yr0, cal.yr1);
+  int n = snprintf(b, sizeof b, "cal swap=%d x %d,%d,%d y %d,%d,%d", cal.swap, cal.xr[0], cal.xr[1], cal.xr[2],
+                   cal.yr[0], cal.yr[1], cal.yr[2]);
   if (dbgX >= 0)
     snprintf(b + n, sizeof b - n, "\nlast press %d,%d (raw %d,%d z=%d)", dbgX, dbgY, dbgRx, dbgRy, dbgZ);
   return b;

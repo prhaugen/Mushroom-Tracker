@@ -1,5 +1,5 @@
 // XPT2046 resistive touch, bit-banged (the SD card keeps the VSPI bus), with
-// debounce and phantom-touch filtering for a humid room, and a 4-point
+// debounce and phantom-touch filtering for a humid room, and a 3x3-grid
 // calibration saved in NVS.
 #pragma once
 #include <Arduino.h>
