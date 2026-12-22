@@ -40,6 +40,8 @@ How it differs from the existing routes:
 
 B-026: after a new-block save the page shows one Label button per block (the
 label PNG from labels.py, opened in a new tab); the entry log links them too.
+B-033: after a move to fruiting (which sets colonization_end_date) the page
+shows a "Print new label" button for the block (labels.offer_reprint).
 
 Photos are saved only under $MUSHROOM_OPS_DIR/inbox/photos/, never in the
 repo. The file name is built from the batch id and a [A-Za-z0-9_-] slug of
@@ -75,6 +77,7 @@ from pathlib import Path
 from flask import Blueprint, flash, redirect, render_template, request, session, url_for
 from werkzeug.exceptions import RequestEntityTooLarge
 
+import labels as _labels
 import mushroom_tracker as _mt
 import species_picker
 from species_targets import SPECIES_DB_COLUMNS, resolve_targets
@@ -639,6 +642,17 @@ def _new_block_labels(conn, log_id):
     return [[bid, lab] for bid, lab in zip(ids, labels)]
 
 
+def _offer_move_reprint(conn, log_id):
+    """B-033: the move sets colonization_end_date, so the block's label gains
+    its Coloniz line; offer a reprint on the next page."""
+    row = conn.execute("SELECT row_ids_json FROM entry_log WHERE id=?", (log_id,)).fetchone()
+    ids = json.loads((row["row_ids_json"] if row else None) or "{}").get("batches", [])
+    for bid in ids:
+        b = conn.execute("SELECT id, label FROM batches WHERE id=?", (bid,)).fetchone()
+        if b is not None:
+            _labels.offer_reprint("batch", b["id"], b["label"])
+
+
 _ACTIONS = {"block": add_blocks, "move": move_to_fruiting, "harvest": log_harvest, "end": end_block}
 
 
@@ -664,6 +678,8 @@ def quick_save(action):
             message, log_id = writer(conn, form)
         if action == "block":
             session["quick_new_labels"] = _new_block_labels(conn, log_id)
+        elif action == "move":
+            _offer_move_reprint(conn, log_id)
     except AlreadySaved as exc:
         # Do not pre-fill: a fresh token plus the old values invites a real duplicate.
         return _page(409, str(exc), action)

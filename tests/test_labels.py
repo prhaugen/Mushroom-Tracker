@@ -285,6 +285,173 @@ class TestRender(unittest.TestCase):
             self._assert_text_clear_of_qr(img, url)
 
 
+# ── Date words and colonized line (B-033) ─────────────────────────────────────
+
+URL_V4 = "http://mushroom-tracker.lan/grain-jars/1234/edit"      # QR version 4 (larger)
+
+
+def long_runs(img, x_max, y_min, min_len):
+    """Rows (y >= y_min) holding a dark horizontal run of min_len+ pixels left of x_max."""
+    px = img.convert("L").load()
+    rows = []
+    for y in range(y_min, img.height):
+        run = best = 0
+        for x in range(x_max):
+            run = run + 1 if px[x, y] < 128 else 0
+            best = max(best, run)
+        if best >= min_len:
+            rows.append((y, best))
+    return rows
+
+
+def ink_bands(img, x_max):
+    """Groups of consecutive rows with any ink left of x_max: one per text line."""
+    px = img.convert("L").load()
+    out, prev = [], None
+    for y in range(img.height):
+        if any(px[x, y] < 128 for x in range(x_max)):
+            if prev == y - 1:
+                out[-1][1] = y
+            else:
+                out.append([y, y])
+            prev = y
+    return out
+
+
+def column_width(url, dpi):
+    """Text column width in pixels, as render_label computes it."""
+    qr = labels.qr_image(url, labels.mm_to_px(labels.QR_MAX_MM, dpi))
+    return labels.mm_to_px(labels.LABEL_MM[0], dpi) - qr.width - labels.mm_to_px(labels.MARGIN_MM, dpi)
+
+
+class TestDateLines(unittest.TestCase):
+    def test_words_per_kind(self):
+        self.assertEqual({k: (v["date_word"], v.get("next"), v.get("next_word"))
+                          for k, v in labels.KINDS.items()},
+                         {"batch": ("Inoc", "colonization_end_date", "Coloniz"),
+                          "grain-jar": ("Inoc", "full_colonization_date", "Coloniz"),
+                          "lc-jar": ("Prep", None, None), "slant": ("Made", None, None)})
+
+    def test_short_date_format(self):
+        self.assertEqual(labels.short_date("2026-12-20"), "12/20/26")
+        self.assertEqual(labels.short_date("2026-06-05 08:30:00"), "06/05/26")
+        self.assertEqual(labels.short_date(" 2027-01-02 "), "01/02/27")
+        self.assertEqual(labels.short_date(""), "")
+        self.assertEqual(labels.short_date(None), "")
+        self.assertEqual(labels.short_date("spring"), "spring")        # unparseable: as stored
+
+    def _conn(self):
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE grain_jars (id INTEGER PRIMARY KEY, species TEXT, "
+                     "inoculation_date TEXT, full_colonization_date TEXT, created_at TEXT)")
+        conn.execute("CREATE TABLE lc_jars (id INTEGER PRIMARY KEY, species TEXT, "
+                     "prepared_date TEXT, created_at TEXT)")
+        conn.executemany("INSERT INTO grain_jars VALUES (?,?,?,?,?)", [
+            (1, "Blue Oyster", "2026-12-20", None, "2026-12-20 09:00:00"),
+            (2, "Blue Oyster", "2026-12-20", "2027-01-05", "2026-12-20 09:00:00"),
+            (3, "Blue Oyster", "", "", "2026-12-19 09:00:00"),
+            (4, "Blue Oyster", None, "2027-01-05", None),
+            (5, "Blue Oyster", " ", None, "")])
+        conn.executemany("INSERT INTO lc_jars VALUES (?,?,?,?)", [
+            (1, "Blue Oyster", "2026-06-24", "2026-06-20 09:00:00")])
+        return conn
+
+    def test_date_lines(self):
+        conn = self._conn()
+        got = {i: labels.label_data(conn, "grain-jar", i)["date_lines"] for i in range(1, 6)}
+        lc = labels.label_data(conn, "lc-jar", 1)
+        conn.close()
+        self.assertEqual(got[1], ["Inoc 12/20/26"])                          # first label
+        self.assertEqual(got[2], ["Inoc 12/20/26", "Coloniz 01/05/27"])      # reprint
+        self.assertEqual(got[3], ["Added 12/19/26"])       # no inoculation date: created_at
+        self.assertEqual(got[4], ["Coloniz 01/05/27"])     # no first date at all
+        self.assertEqual(got[5], [])                       # nothing known: no date line
+        self.assertEqual(lc["date_lines"], ["Prep 06/24/26"])
+
+    def _bands(self, lines, url=BASE + "/batch/99", dpi=labels.DPI):
+        img = labels.render_label("XX-001", "Pink", lines, url, dpi)    # one-line species
+        return img, ink_bands(img, column_width(url, dpi))
+
+    def test_line_count_rendered(self):
+        for dpi in labels.ALLOWED_DPI:
+            for url in (BASE + "/batch/99", URL_V4):
+                with self.subTest(dpi=dpi, url=url):
+                    # code + one-line species + n date lines
+                    self.assertEqual(len(self._bands([], url, dpi)[1]), 2)
+                    self.assertEqual(len(self._bands(["Inoc 12/20/26"], url, dpi)[1]), 3)
+                    img, b = self._bands(["Inoc 12/20/26", "Coloniz 01/05/27"], url, dpi)
+                    self.assertEqual(len(b), 4)
+                    # The two date lines sit at the bottom margin.
+                    self.assertGreaterEqual(b[-1][1], img.height - labels.mm_to_px(2.5, dpi))
+
+    def test_no_drawn_rule(self):
+        img, _ = self._bands(["Inoc 12/20/26", "Coloniz 01/05/27"])
+        self.assertEqual(long_runs(img, column_width(BASE + "/batch/99", labels.DPI), 0,
+                                   labels.mm_to_px(6)), [])
+
+    def test_string_is_one_line(self):
+        a = labels.render_label("XX-001", "Blue Oyster", "Inoc 12/20/26", BASE + "/batch/99")
+        b = labels.render_label("XX-001", "Blue Oyster", ["Inoc 12/20/26"], BASE + "/batch/99")
+        self.assertEqual(a.tobytes(), b.tobytes())
+
+    def test_date_lines_stay_legible(self):
+        # Narrow face (Arial Narrow on Windows): at least 2 mm caps at 203 dpi,
+        # 1.8 mm at 300 dpi where a short URL makes the QR physically larger.
+        reg = labels._font_loader(labels.FONT_NARROW)
+        draw = ImageDraw.Draw(Image.new("1", (10, 10), 1))
+        texts = ["Inoc 12/28/26", "Coloniz 12/28/26", "Prep 12/28/26", "Made 12/28/26",
+                 "Added 12/28/26"]
+        for dpi in labels.ALLOWED_DPI:
+            for url in (BASE + "/batch/99", URL_V4):
+                width = column_width(url, dpi)
+                with self.subTest(dpi=dpi, url=url):
+                    font = labels.fit_date_lines(draw, texts, reg, width, labels.mm_to_px(3.0, dpi))
+                    for t in texts:
+                        self.assertLessEqual(labels._text_w(draw, t, font), width)
+                    self.assertGreaterEqual(labels.cap_px(font) * 25.4 / dpi,
+                                            2.0 if dpi == labels.DPI else 1.8)
+
+    def test_species_uses_freed_space(self):
+        # With one date line, a long name gets a larger font than with two.
+        draw = ImageDraw.Draw(Image.new("1", (320, 240), 1))
+        load = labels._font_loader(labels.FONT_REGULAR)
+        tall, _ = labels.fit_species(draw, "Black Pearl King Oyster", load, 146, 120, max_size=29,
+                                     min_size=22, max_lines=2)
+        short, _ = labels.fit_species(draw, "Black Pearl King Oyster", load, 146, 60, max_size=29,
+                                      min_size=22, max_lines=2)
+        self.assertGreaterEqual(tall.size, short.size)
+
+    def test_min_font_size_meets_cap_height(self):
+        reg = labels._font_loader(labels.FONT_REGULAR)
+        for dpi in labels.ALLOWED_DPI:
+            size = labels.min_font_size(reg, 2.0, dpi)
+            self.assertGreaterEqual(labels.cap_px(reg(size)), 2.0 * dpi / 25.4)
+            self.assertLess(labels.cap_px(reg(size - 1)), 2.0 * dpi / 25.4 + 1)
+
+    def test_species_capped_at_two_lines(self):
+        draw = ImageDraw.Draw(Image.new("1", (320, 240), 1))
+        load = labels._font_loader(labels.FONT_REGULAR)
+        font, lines = labels.fit_species(draw, LONG_NAMES[2], load, 146, 200, max_size=29,
+                                         min_size=22, max_lines=2)
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[-1].endswith("\u2026"))
+        for line in lines:
+            self.assertLessEqual(labels._text_w(draw, line, font), 146)
+        font, lines = labels.fit_species(draw, "Black Pearl King Oyster", load, 146, 200,
+                                         max_size=29, min_size=22, max_lines=2)
+        self.assertEqual(" ".join(lines), "Black Pearl King Oyster")
+        self.assertLessEqual(len(lines), 2)
+
+    def test_every_kind_clear_of_qr(self):
+        clear = TestRender("test_size_and_mode")
+        for lines in (["Inoc 12/28/26", "Coloniz 01/05/27"], ["Made 12/28/26"], []):
+            for name in LONG_NAMES:
+                with self.subTest(name=name, lines=lines):
+                    img = labels.render_label("SHI0557-012", name, lines, URL_V4)
+                    clear._assert_text_clear_of_qr(img, URL_V4)
+                    self.assertEqual(qr_from_label(img)[0], URL_V4)
+
+
 # ── Base URL ──────────────────────────────────────────────────────────────────
 
 class TestBaseUrl(unittest.TestCase):
@@ -390,15 +557,22 @@ class TestLabelRoute(LabelRouteBase):
         finally:
             conn.close()
         self.assertEqual(got["batch"], {"code": "LP-007", "species": "Lion's Pride",
-                                        "date": "2026-12-19", "path": f"/batch/{self.ids['batch']}"})
+                                        "date": "2026-12-19", "date_word": "Inoc",
+                                        "date_lines": ["Inoc 12/19/26"],
+                                        "path": f"/batch/{self.ids['batch']}"})
         self.assertEqual(got["grain-jar"]["code"], f"GJ-{self.ids['grain-jar']:03d}")
         self.assertEqual(got["grain-jar"]["date"], "2026-12-18")
         self.assertEqual(got["lc-jar"]["code"], f"LCJ-{self.ids['lc-jar']:03d}")
         self.assertEqual(got["lc-jar"]["date"], "2026-12-17")
         self.assertEqual(got["slant"]["code"], "BO-S01")
         self.assertEqual(got["slant"]["date"], "2026-12-16")
-        # No species and no date column value: placeholder and created_at's date.
-        self.assertEqual((bare["species"], bare["date"]), ("Species not set", "2026-12-15"))
+        self.assertEqual({k: d["date_lines"] for k, d in got.items()},
+                         {"batch": ["Inoc 12/19/26"], "grain-jar": ["Inoc 12/18/26"],
+                          "lc-jar": ["Prep 12/17/26"], "slant": ["Made 12/16/26"]})
+        # No species and no date column value: placeholder and created_at's
+        # date, marked "Added" (not "Prep", which it may not be).
+        self.assertEqual((bare["species"], bare["date"], bare["date_lines"]),
+                         ("Species not set", "2026-12-15", ["Added 12/15/26"]))
 
     def test_missing_ids_and_kinds_are_404(self):
         for kind in labels.KINDS:
@@ -422,6 +596,18 @@ class TestLabelRoute(LabelRouteBase):
             r = self.client.get(f"/label/batch/{self.ids['batch']}.png", base_url="http://localhost:5000")
         url, _ = qr_from_label(Image.open(io.BytesIO(r.data)))
         self.assertEqual(url, f"http://192.0.2.44:5000/batch/{self.ids['batch']}")
+
+    def test_route_adds_coloniz_line_once_recorded(self):
+        url = BASE + self.PAGES["grain-jar"].format(id=self.ids["grain-jar"])
+        _, before = self.get_png("grain-jar", self.ids["grain-jar"])
+        conn = sqlite3.connect(self.db)
+        conn.execute("UPDATE grain_jars SET full_colonization_date='2027-01-05' WHERE id=?",
+                     (self.ids["grain-jar"],))
+        conn.commit(); conn.close()
+        _, after = self.get_png("grain-jar", self.ids["grain-jar"])
+        width = column_width(url, labels.DPI)
+        self.assertEqual(len(ink_bands(after, width)), len(ink_bands(before, width)) + 1)
+        self.assertEqual(long_runs(after, width, 0, labels.mm_to_px(6)), [])
 
     def test_route_never_writes_the_db(self):
         before = self.db.stat().st_mtime_ns, query(self.db, "SELECT COUNT(*) FROM batches")
@@ -473,6 +659,94 @@ class TestLabelButtons(LabelRouteBase):
         r = self.post("harvest", {"batch_id": str(bid), "weight_g": "300"}, follow_redirects=True)
         self.assertEqual(r.status_code, 200)
         self.assertNotIn('id="q-new-labels"', r.get_data(as_text=True))
+
+
+# ── Reprint prompt (B-033) ────────────────────────────────────────────────────
+
+class TestReprintPrompt(LabelRouteBase):
+    def reprint_links(self, html):
+        return re.findall(r'<div class="reprint" id="reprint-labels">(.*?)</div>', html, re.S)
+
+    def link(self, kind, obj_id):
+        return f'href="/label/{kind}/{obj_id}.png" target="_blank"'
+
+    def test_batch_marked_colonized_offers_reprint_once(self):
+        bid = self.add_batch("XX-010", species="Blue Oyster", status="colonizing",
+                             inoculation_date="2026-12-01")
+        r = self.client.post(f"/batch/{bid}/update", data={"status": "colonized"}, follow_redirects=True)
+        html = r.get_data(as_text=True)
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("Print new label: XX-010", html)
+        self.assertIn(self.link("batch", bid), "".join(self.reprint_links(html)))
+        # Once only: the next page has no reprint button.
+        self.assertEqual(self.reprint_links(self.client.get(f"/batch/{bid}").get_data(as_text=True)), [])
+        # The label now has both date lines.
+        conn = sqlite3.connect(f"file:{self.db.as_posix()}?mode=ro", uri=True)
+        lines = labels.label_data(conn, "batch", bid)["date_lines"]
+        conn.close()
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0], "Inoc 12/01/26")
+        self.assertTrue(lines[1].startswith("Coloniz "))
+
+    def test_no_reprint_when_date_already_set_or_other_status(self):
+        bid = self.add_batch("XX-011", status="colonizing", colonization_end_date="2026-12-10")
+        r = self.client.post(f"/batch/{bid}/update", data={"status": "colonized"}, follow_redirects=True)
+        self.assertEqual(self.reprint_links(r.get_data(as_text=True)), [])
+        r = self.client.post(f"/batch/{bid}/update", data={"status": "fruiting"}, follow_redirects=True)
+        self.assertEqual(self.reprint_links(r.get_data(as_text=True)), [])
+
+    def test_batch_in_incubation_refused_without_reprint(self):
+        bid = self.add_batch("XX-012", status="colonizing", chamber_id=None,
+                             colonization_chamber_id=INCUBATOR_ID)
+        r = self.client.post(f"/batch/{bid}/update", data={"status": "colonized"}, follow_redirects=True)
+        self.assertEqual(self.reprint_links(r.get_data(as_text=True)), [])
+
+    def test_quick_move_offers_reprint(self):
+        bid = self.add_batch("XX-013", species="Blue Oyster", status="colonizing", chamber_id=None,
+                             colonization_chamber_id=INCUBATOR_ID, inoculation_date="2026-12-01")
+        r = self.post("move", {"batch_id": str(bid), "chamber_id": "2"}, follow_redirects=True)
+        html = r.get_data(as_text=True)
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(self.link("batch", bid), "".join(self.reprint_links(html)))
+        self.assertIn("Print new label: XX-013", html)
+        self.assertEqual(self.reprint_links(self.client.get("/quick").get_data(as_text=True)), [])
+
+    def test_other_quick_actions_offer_no_reprint(self):
+        bid = self.add_batch("XX-014", species="Blue Oyster", status="fruiting")
+        r = self.post("harvest", {"batch_id": str(bid), "weight_g": "300"}, follow_redirects=True)
+        self.assertEqual(self.reprint_links(r.get_data(as_text=True)), [])
+
+    def jar_form(self, **extra):
+        return {"species": "Black Pearl King Oyster", "inoculation_date": "2026-12-18", **extra}
+
+    def test_grain_jar_colonized_date_offers_reprint_once(self):
+        jid = self.ids["grain-jar"]
+        # A save without the date: no button.
+        r = self.client.post(f"/grain-jars/{jid}/edit", data=self.jar_form(), follow_redirects=True)
+        self.assertEqual(self.reprint_links(r.get_data(as_text=True)), [])
+        # Date goes from empty to set: button.
+        r = self.client.post(f"/grain-jars/{jid}/edit",
+                             data=self.jar_form(full_colonization_date="2027-01-05"), follow_redirects=True)
+        html = r.get_data(as_text=True)
+        self.assertIn(self.link("grain-jar", jid), "".join(self.reprint_links(html)))
+        self.assertIn(f"Print new label: GJ-{jid:03d}", html)
+        # Saving again with the date already there: no button.
+        r = self.client.post(f"/grain-jars/{jid}/edit",
+                             data=self.jar_form(full_colonization_date="2027-01-05"), follow_redirects=True)
+        self.assertEqual(self.reprint_links(r.get_data(as_text=True)), [])
+        conn = sqlite3.connect(f"file:{self.db.as_posix()}?mode=ro", uri=True)
+        lines = labels.label_data(conn, "grain-jar", jid)["date_lines"]
+        conn.close()
+        self.assertEqual(lines, ["Inoc 12/18/26", "Coloniz 01/05/27"])
+
+    def test_offer_reprint_ignores_unknown_kind_and_dedupes(self):
+        with mushroom_app.app.test_request_context("/"):
+            from flask import session
+            labels.offer_reprint("agar-plate", 1, "X")
+            self.assertNotIn(labels.REPRINT_KEY, session)
+            labels.offer_reprint("batch", 5, "XX-005")
+            labels.offer_reprint("batch", 5, "XX-005")
+            self.assertEqual(session[labels.REPRINT_KEY], [["batch", 5, "XX-005"]])
 
 
 if __name__ == "__main__":

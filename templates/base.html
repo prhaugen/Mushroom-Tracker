@@ -141,6 +141,9 @@ body{
 .flash-error{background:var(--red-bg);border:1px solid var(--red-border);color:var(--red)}
 .flash-close{background:none;border:none;cursor:pointer;color:inherit;opacity:.5;font-size:18px;line-height:1;padding:0 2px}
 .flash-close:hover{opacity:1}
+.reprint{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px;font-size:15px}
+.reprint a{display:inline-flex;align-items:center;min-height:48px;padding:0 16px;border-radius:10px;
+  border:1px solid var(--green);color:var(--green);font-weight:700;text-decoration:none;font-size:17px}
 
 /* ── Page header ──────────────────────────────────────────────────────── */
 .page-head{margin-bottom:22px}
@@ -905,6 +908,15 @@ input[name="quality_rating"]{display:none}
   </div>
   {% endif %}
   {% endwith %}
+  {# B-033: shown once, after a page set a block's or grain jar's colonized date. #}
+  {% set reprints = reprint_labels() if reprint_labels is defined else [] %}
+  {% if reprints %}
+  <div class="reprint" id="reprint-labels">
+    {% for kind, obj_id, code, url in reprints %}
+    <a href="{{ url }}" target="_blank" rel="noopener">Print new label: {{ code }}</a>
+    {% endfor %}
+  </div>
+  {% endif %}
   {% block content %}{% endblock %}
 </main>
 

@@ -1767,9 +1767,18 @@ def build(toc=None, target=None):
           "label printer's app and print it there. The tracker never prints by itself."),
         sp(4),
         bullet([
-            "The label shows the code (large), the species (smaller and wrapped when long), "
-            "the date the item was made (inoculation date for blocks and grain jars, prepared "
-            "date for LC jars, made date for slants) and a QR code that opens the item's page.",
+            "The label shows the code (large), the species (smaller and wrapped onto two "
+            "lines when long), the date the item was made with a word saying which date it is "
+            "(<b>Inoc 12/20/26</b> for blocks and grain jars, <b>Prep 06/24/26</b> for LC jars, "
+            "<b>Made 06/15/26</b> for slants) and a QR code that opens the item's page.",
+            "Blocks and grain jars get a second date once they are colonized: "
+            "<b>Coloniz 01/05/27</b> under the Inoc date. When you mark a block colonized "
+            "(status change on the batch page, or Quick entry &gt; Move to fruiting) or fill in "
+            "a grain jar's full colonization date for the first time, the next page shows a "
+            "<b>Print new label</b> button; print it and stick it over the old label. No other "
+            "reprints are needed.",
+            "If the item has no date of its own, the label shows the day the record was added "
+            "(<b>Added 12/15/26</b>), or no date if that is unknown too.",
             "Grain jars and LC jars have no label of their own, so their code is made from the "
             "record number: <b>GJ-012</b>, <b>LCJ-012</b>.",
             "The image is 203 dpi. If your printer app wants a sharper image, add "

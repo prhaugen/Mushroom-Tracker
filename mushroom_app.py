@@ -43,6 +43,7 @@ from species_targets import (timeline_index, timeline_for,  # B-017: species_db 
                              species_db_rows, clear_species_db_cache)
 app.register_blueprint(_quick_bp)
 from labels import bp as _labels_bp  # B-026 printable labels
+import labels as _labels             # B-033 reprint prompt
 app.register_blueprint(_labels_bp)
 import kiosk_api as _kiosk_api  # B-032 grow-room kiosk API
 app.register_blueprint(_kiosk_api.bp)
@@ -800,6 +801,8 @@ def batch_update(batch_id):
     conn.execute(f"UPDATE batches SET {sql} WHERE id=?", (*updates.values(), batch_id))
     conn.commit(); conn.close()
     flash(f"Status updated to '{new_status}'.", 'success')
+    if 'colonization_end_date' in updates:     # B-033: the label gains its Coloniz date
+        _labels.offer_reprint('batch', batch_id, batch['label'])
     return redirect(url_for('batch_detail', batch_id=batch_id))
 
 
@@ -1276,6 +1279,9 @@ def grain_jar_edit(jar_id):
         conn.commit()
         conn.close()
         flash('Grain jar updated.', 'success')
+        # B-033: colonized date just set (empty before): the label gains its Coloniz line.
+        if f.get('full_colonization_date') and not jar['full_colonization_date']:
+            _labels.offer_reprint('grain-jar', jar_id, _labels.KINDS['grain-jar']['code'](jar))
         return redirect(url_for('grain_jars_list'))
     conn.close()
     return render_template('grain_jar_form.html', jar=jar,
