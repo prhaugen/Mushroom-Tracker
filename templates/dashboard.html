@@ -12,6 +12,13 @@
   </div>
 </div>
 
+{% if reminders %}
+<div class="callout callout-amber">
+  <div><b>Reminders today</b>
+  {% for r in reminders %}<div style="margin-top:4px">{{ r }}</div>{% endfor %}</div>
+</div>
+{% endif %}
+
 {% if all_chambers|length > 1 %}
 <div style="display:flex;gap:6px;margin-bottom:16px;flex-wrap:wrap">
   {% for c in all_chambers %}

@@ -58,6 +58,20 @@
 
 {% else %}
 
+<!-- B-034: reminders dated this day (reminders.csv in the ops folder) -->
+{% if briefing.reminders %}
+<div class="card mb-16">
+  <div class="card-head">
+    <div class="card-title">Reminders</div>
+  </div>
+  <ul class="obs-list">
+    {% for r in briefing.reminders %}
+    <li class="obs-item"><span class="obs-bullet">&#8227;</span>{{ r }}</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
 <!-- Summary + stats -->
 <div class="card mb-16">
   <div class="card-head">

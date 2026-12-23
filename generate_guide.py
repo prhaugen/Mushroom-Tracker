@@ -1766,7 +1766,7 @@ def build(toc=None, target=None):
           "white 40 x 30 mm label image in a new tab; on the phone, save or share it to the "
           "label printer's app and print it there. The tracker never prints by itself."),
         sp(4),
-        bullet([
+        *bullet([
             "The label shows the code (large), the species (smaller and wrapped onto two "
             "lines when long), the date the item was made with a word saying which date it is "
             "(<b>Inoc 12/20/26</b> for blocks and grain jars, <b>Prep 06/24/26</b> for LC jars, "
@@ -2173,7 +2173,10 @@ def build(toc=None, target=None):
                  "if the sensor lives inside one, or choose <b>Ambient (no chamber)</b> for "
                  "standalone sensors. Optionally set a <b>Shelf</b> number (1 = bottom) so "
                  "readings are correctly filtered on Batch Detail charts when multiple sensors "
-                 "are at different heights. Enable the checkbox for each sensor to poll."],
+                 "are at different heights. <b>Placement</b> is <b>Room air</b> (default) or "
+                 "<b>Block surface</b> for a sensor set between blocks; it chooses which "
+                 "extra high-temperature alert applies (section 14). "
+                 "Enable the checkbox for each sensor to poll."],
                 ["3 — Save Mappings",
                  "Click <b>Save Mappings</b> to store the configuration. "
                  "The app will now poll all enabled sensors every <b>10 minutes</b> "
@@ -2343,6 +2346,14 @@ def build(toc=None, target=None):
                  "Email address to receive alert emails. Uses the Gmail SMTP account "
                  "configured via the GMAIL_APP_PASSWORD environment variable. "
                  "The email is sent to and from the same address so it arrives in your inbox."],
+                ["Extra high-temperature alerts",
+                 "Optional, per chamber, set separately for room-air and block-surface "
+                 "sensors: warn when every reading of one sensor stays <b>at or above</b> a "
+                 "temperature for a whole window (blank window = 90 min, 30-1440 allowed), for "
+                 "example during a setpoint trial. It uses the same per-sensor window and "
+                 "one-alert-then-re-arm rule as the other checks, and only chambers with open "
+                 "blocks are checked. Leave the temperature blank to turn one off, or tap "
+                 "<b>Turn all off</b> when the trial ends."],
                 ["Send Test Notification",
                  "Fires a sample humidity alert to both configured channels "
                  "immediately. Reports success or failure for each channel in the flash message. "
@@ -2597,8 +2608,8 @@ def build(toc=None, target=None):
         sp(6),
         p("That snapshot is sent to Claude, which returns a structured briefing with five parts: "
           "a plain-language summary, an attention list, environmental alerts, an on-track list, "
-          "and pattern observations. The result is saved to the database and displayed on the "
-          "Briefing page."),
+          "and pattern observations, plus any reminders dated today (see 16.5). The result "
+          "is saved to the database and displayed on the Briefing page."),
     ]
 
     story += [
@@ -2684,7 +2695,7 @@ def build(toc=None, target=None):
     story += [
         sp(10),
         h2("16.5  Reading the Output"),
-        p("The briefing is divided into five sections:"),
+        p("The briefing is divided into these sections:"),
         sp(6),
         data_table(
             ["Section", "What It Contains"],
@@ -2726,6 +2737,11 @@ def build(toc=None, target=None):
                  "tied to one batch show without a batch link."],
                 ["On Track",
                  "Batches with no issues. Shown as green pills linking directly to each batch detail page."],
+                ["Reminders",
+                 "Reminders dated today from <b>reminders.csv</b> in the MUSHROOM_OPS_DIR "
+                 "folder (a plain file with a header row <b>date,text</b>, date as YYYY-MM-DD). "
+                 "They are sent to the briefing, listed at the top of the briefing page and "
+                 "shown on the Dashboard on their day. No folder or no file means no reminders."],
                 ["Pattern Observations",
                  "Cross-batch patterns Claude noticed that do not rise to the level of an alert. "
                  "Examples: colonization times trending slower than your historical average, "
@@ -4137,9 +4153,9 @@ def build(toc=None, target=None):
                 ["GOVEE_API_KEY", "Govee sensor auto-sync and light control"],
                 ["GMAIL_APP_PASSWORD", "Email alerts"],
                 ["MUSHROOM_OPS_DIR",
-                 "A private folder outside the repo: Quick entry photos (inbox/photos) and the "
-                 "default backup folder for apply_changeset.py (backups/). Without it, photos "
-                 "are off."],
+                 "A private folder outside the repo: Quick entry photos (inbox/photos), the "
+                 "default backup folder for apply_changeset.py (backups/) and the briefing's "
+                 "dated reminders (reminders.csv). Without it, photos and reminders are off."],
             ],
             col_widths=[4.4*cm, 11.8*cm],
         ),

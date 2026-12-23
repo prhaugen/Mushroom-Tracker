@@ -42,6 +42,7 @@
             <th>Model</th>
             <th>Chamber / Location</th>
             <th>Shelf</th>
+            <th>Placement</th>
             <th style="text-align:center">Enabled</th>
             <th>Last Synced</th>
           </tr>
@@ -68,6 +69,16 @@
                      placeholder="e.g. 1"
                      value="{{ dev.shelf if dev.shelf else '' }}"
                      style="width:64px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:5px 8px;color:var(--text);font-size:12px;outline:none">
+            </td>
+            <td>
+              {# B-034: role marks a sensor as block-surface for the extra high-temperature alert #}
+              {% if (dev.device_type or 'sensor') == 'sensor' %}
+              <select name="role_{{ dev.device_id }}"
+                      style="background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:5px 8px;color:var(--text);font-size:12px;outline:none">
+                <option value="">Room air</option>
+                <option value="block_surface" {{ 'selected' if dev.role == 'block_surface' }}>Block surface</option>
+              </select>
+              {% else %}<span class="td-m">—</span>{% endif %}
             </td>
             <td style="text-align:center">
               <input type="checkbox" name="enabled_{{ dev.device_id }}" value="1"
@@ -108,6 +119,7 @@
   <div style="font-size:13px;color:var(--text-muted);line-height:1.7">
     <p style="margin:0 0 8px">The app polls each enabled sensor every <b>10 minutes</b> and stores the reading in the environment log for its mapped chamber. A reading is skipped if one already exists within the last 8 minutes (prevents duplicates on quick manual syncs).</p>
     <p style="margin:0 0 8px">To backfill historical gaps before today, use <a href="{{ url_for('env_import') }}" style="color:var(--blue)">Import Govee CSV</a> — the Govee app can export any date range.</p>
+    <p style="margin:0 0 8px"><b>Placement</b>: <i>Block surface</i> marks a sensor that sits between blocks, for the extra high-temperature alert on the Alert Settings page; every other sensor is room air.</p>
     <p style="margin:0"><b>Shelf</b> is optional — set it if you have multiple sensors at different heights so the Batch Detail charts can filter to the right sensor.</p>
   </div>
 </div>

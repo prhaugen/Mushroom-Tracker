@@ -44,6 +44,7 @@ from species_targets import (timeline_index, timeline_for,  # B-017: species_db 
 app.register_blueprint(_quick_bp)
 from labels import bp as _labels_bp  # B-026 printable labels
 import labels as _labels             # B-033 reprint prompt
+from reminders import reminders_due as _reminders_due   # B-034 dated reminders
 app.register_blueprint(_labels_bp)
 import kiosk_api as _kiosk_api  # B-032 grow-room kiosk API
 app.register_blueprint(_kiosk_api.bp)
@@ -263,7 +264,8 @@ def dashboard():
         active_count=active_count, env_count=env_count,
         days_running=days_running, avg_be=avg_be,
         harvest_forecast=harvest_forecast,
-        chamber_lights=chamber_lights)
+        chamber_lights=chamber_lights,
+        reminders=_reminders_due())   # B-034
 
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
@@ -3904,6 +3906,13 @@ def govee_setup():
                         SET chamber_id=?, is_ambient=?, shelf=?, enabled=?
                         WHERE device_id=?
                     """, (chamber_id, is_ambient, shelf, enabled_val, did))
+                    # B-034: placement, sensors only (lights keep their role)
+                    if f'role_{did}' in request.form:
+                        role = request.form.get(f'role_{did}')
+                        conn.execute(
+                            "UPDATE govee_devices SET role=? WHERE device_id=? "
+                            "AND COALESCE(device_type, 'sensor') = 'sensor'",
+                            (BLOCK_SURFACE_ROLE if role == BLOCK_SURFACE_ROLE else None, did))
             conn.commit()
             flash('Sensor mappings saved.', 'success')
 
@@ -4182,6 +4191,76 @@ def _sensor_readings(conn, chamber_id, sensor_key, now, minutes):
     return out
 
 
+# B-034 (A-0061): optional extra high-temperature alert per chamber, e.g. for a
+# setpoint trial: "warn when temperature >= X F for a full N-minute window",
+# set separately for room-air sensors and block-surface sensors. A sensor is
+# block-surface when govee_devices.role = BLOCK_SURFACE_ROLE (set on the Govee
+# sensor page; role is otherwise used only by lights and switches); every
+# other sensor is room air. Settings live in app_settings, keys
+# extra_high_f:<chamber_id>:<kind> and extra_high_min:<chamber_id>:<kind>;
+# no threshold = off. Same per-sensor window rule (window_full) and the same
+# one-alert-then-re-arm state as the range check.
+BLOCK_SURFACE_ROLE = 'block_surface'
+EXTRA_HIGH_KINDS = (('air', 'room air'), ('block', 'block surface'))
+EXTRA_HIGH_CHECK = 'extra_high:temp'
+EXTRA_HIGH_MIN_RANGE = (30, 1440)    # allowed window length, minutes
+
+
+def _extra_high_keys(chamber_id, kind):
+    return f'extra_high_f:{chamber_id}:{kind}', f'extra_high_min:{chamber_id}:{kind}'
+
+
+def _extra_high_settings(conn):
+    """{(chamber_id, kind): (threshold_f, minutes)} for every rule that is on."""
+    vals = {r[0]: r[1] for r in conn.execute(
+        "SELECT key, value FROM app_settings WHERE key LIKE 'extra_high_%'")}
+    out = {}
+    for key, raw in vals.items():
+        if not key.startswith('extra_high_f:'):
+            continue
+        try:
+            _, cid, kind = key.split(':')
+            thr = float(raw)
+            mins = int(vals.get(f'extra_high_min:{cid}:{kind}') or ALERT_WINDOW_MIN)
+            out[(int(cid), kind)] = (thr, mins)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _sensor_kind(conn, sensor_key):
+    """'block' for a block-surface sensor, else 'air' ('unknown' is room air)."""
+    if sensor_key == UNKNOWN_SENSOR:
+        return 'air'
+    row = conn.execute("SELECT role FROM govee_devices WHERE device_id=?",
+                       (sensor_key,)).fetchone()
+    return 'block' if row and row[0] == BLOCK_SURFACE_ROLE else 'air'
+
+
+def _parse_extra_high(raw_f, raw_min):
+    """Form input -> (threshold_f or None, minutes or None, error or None)."""
+    raw_f, raw_min = (raw_f or '').strip(), (raw_min or '').strip()
+    if not raw_f:
+        return None, None, None                      # off
+    try:
+        thr = float(raw_f)
+    except ValueError:
+        return None, None, f"'{raw_f}' is not a temperature"
+    if not (TEMP_PLAUSIBLE_LO_F <= thr <= TEMP_PLAUSIBLE_HI_F):
+        return None, None, (f"{thr:g} °F is outside {TEMP_PLAUSIBLE_LO_F:g}-"
+                            f"{TEMP_PLAUSIBLE_HI_F:g} °F")
+    if not raw_min:
+        return thr, ALERT_WINDOW_MIN, None
+    try:
+        mins = int(raw_min)
+    except ValueError:
+        return None, None, f"'{raw_min}' is not a whole number of minutes"
+    lo, hi = EXTRA_HIGH_MIN_RANGE
+    if not (lo <= mins <= hi):
+        return None, None, f"window must be {lo}-{hi} min"
+    return thr, mins, None
+
+
 def _check_env_alerts(conn, chamber_id: int, temp_f, humidity_rh, co2_ppm=None,
                       sensor_key=None, sensor_name=None, now=None):
     """Run the per-reading failure checks for one sensor (B-029).
@@ -4262,8 +4341,11 @@ def _check_env_alerts(conn, chamber_id: int, temp_f, humidity_rh, co2_ppm=None,
                           f"sensor reports (possible: above {lo:g} and below {hi:g}{unit}).\n"
                           f"Check: impossible value. The sensor has probably failed."))
 
+    kind = _sensor_kind(conn, sensor_key)                            # B-034
+    extra_high = _extra_high_settings(conn).get((chamber_id, kind))
     readings = _sensor_readings(conn, chamber_id, sensor_key, now,
-                                max(ALERT_WINDOW_MIN, SENSOR_STUCK_MIN))
+                                max(ALERT_WINDOW_MIN, SENSOR_STUCK_MIN,
+                                    extra_high[1] if extra_high else 0))
 
     # Check 1: out of range for the whole window
     timelines = [(b, _lookup_timeline(b['species'], conn)) for b in batches]   # B-017 cache
@@ -4307,6 +4389,35 @@ def _check_env_alerts(conn, chamber_id: int, temp_f, humidity_rh, co2_ppm=None,
                           f"Check: out of range for the whole window. Look for a failed "
                           f"humidifier, heater, fan or sensor.\n"
                           f"Affected batch: {label} ({species})"))
+
+    # Check 1b (B-034): optional extra high-temperature alert for this chamber
+    # and sensor kind; at or above the threshold for the whole window
+    if extra_high is None:
+        conn.execute("DELETE FROM env_alert_sensor_state WHERE chamber_id=? AND sensor_key=? "
+                     "AND parameter=?", (chamber_id, sensor_key, EXTRA_HIGH_CHECK))
+    elif 'temp' in judged:
+        thr, mins = extra_high
+        where = dict(EXTRA_HIGH_KINDS)[kind]
+        val = judged['temp']
+        pts = [p for p in readings['temp'] if p[0] > now - timedelta(minutes=mins)]
+        full, cover = _window_full(pts, now, mins)
+        if not full:
+            _set_check(conn, chamber_id, sensor_key, EXTRA_HIGH_CHECK, None, val, None, thr,
+                       f"waiting: {cover}", now)
+        else:
+            wmin, wmax = min(v for _, v in pts), max(v for _, v in pts)
+            hit = wmin >= thr
+            detail = (f"{where}, last {mins} min: {cover}, {wmin:.1f}-{wmax:.1f}°F"
+                      + (f", all at or above {thr:g}°F" if hit else f"; alerts at {thr:g}°F"))
+            if _set_check(conn, chamber_id, sensor_key, EXTRA_HIGH_CHECK, hit, val, None, thr,
+                          detail, now):
+                found.append((EXTRA_HIGH_CHECK, f"Temperature at or above {thr:g}°F",
+                              f"{display}: {where} temperature stayed at or above {thr:g}°F "
+                              f"for {mins} min ({len(pts)} readings, lowest {wmin:.1f}°F; "
+                              f"now {val:.1f}°F).\n"
+                              f"Check: extra high-temperature alert ({where}), set on the "
+                              f"Alert Settings page.\n"
+                              f"Blocks here: " + ", ".join(b['label'] for b in batches)))
 
     # Check 3a: the exact same value for SENSOR_STUCK_MIN
     stuck_start = now - timedelta(minutes=SENSOR_STUCK_MIN)
@@ -4583,7 +4694,8 @@ def _send_pending_alerts(pending):
 
 
 _CHECK_LABELS = {'range': 'Out of range (window)', 'stuck': 'Sensor stuck',
-                 'impossible': 'Impossible value', 'quiet': 'Sensor quiet'}
+                 'impossible': 'Impossible value', 'quiet': 'Sensor quiet',
+                 'extra_high': 'Extra high temperature'}   # B-034
 
 
 def _alert_state_view(row):
@@ -4661,6 +4773,35 @@ def alert_settings():
             elif gmail:
                 results.append('email skipped — GMAIL_APP_PASSWORD not set')
             flash(', '.join(results) if results else 'Nothing sent — enter a topic or Gmail address.', 'success')
+        elif action == 'extra_high_save':
+            # B-034: one form row per chamber and sensor kind; blank threshold = off
+            errors, on = [], 0
+            for ch in conn.execute("SELECT id, name FROM chambers").fetchall():
+                for kind, where in EXTRA_HIGH_KINDS:
+                    f_key, m_key = _extra_high_keys(ch['id'], kind)
+                    if f_key not in request.form:
+                        continue
+                    thr, mins, err = _parse_extra_high(request.form.get(f_key),
+                                                       request.form.get(m_key))
+                    if err:
+                        errors.append(f"{ch['name']} {where}: {err}")
+                        continue
+                    if thr is None:
+                        conn.execute("DELETE FROM app_settings WHERE key IN (?, ?)",
+                                     (f_key, m_key))
+                    else:
+                        _set_app_setting(conn, f_key, f"{thr:g}")
+                        _set_app_setting(conn, m_key, str(mins))
+                        on += 1
+            conn.commit()
+            if errors:
+                flash('Not saved: ' + '; '.join(errors), 'error')
+            else:
+                flash(f'Extra high-temperature alerts saved ({on} on).', 'success')
+        elif action == 'extra_high_off':
+            conn.execute("DELETE FROM app_settings WHERE key LIKE 'extra_high_%'")
+            conn.commit()
+            flash('Extra high-temperature alerts turned off.', 'success')
         conn.close()
         return redirect(url_for('alert_settings'))
 
@@ -4676,11 +4817,32 @@ def alert_settings():
     """, (UNKNOWN_SENSOR,)).fetchall()   # B-023: per sensor; unmapped sensors not listed
     conn.close()
     alert_state = [_alert_state_view(r) for r in rows]
+    # B-034: extra high-temperature rows, one per active chamber
+    conn = get_db()
+    rules = _extra_high_settings(conn)
+    block_sensors = {}
+    for g in conn.execute("SELECT chamber_id, COALESCE(device_name, device_id) AS name "
+                          "FROM govee_devices WHERE role=? AND enabled=1 AND chamber_id IS NOT NULL",
+                          (BLOCK_SURFACE_ROLE,)).fetchall():
+        block_sensors.setdefault(g['chamber_id'], []).append(g['name'])
+    extra_high = []
+    for ch in active_chambers(conn):
+        row = {'id': ch['id'], 'name': ch['name'], 'kinds': [],
+               'block_sensors': block_sensors.get(ch['id'], [])}
+        for kind, where in EXTRA_HIGH_KINDS:
+            f_key, m_key = _extra_high_keys(ch['id'], kind)
+            thr, mins = rules.get((ch['id'], kind), (None, None))
+            row['kinds'].append({'kind': kind, 'label': where, 'f_key': f_key, 'm_key': m_key,
+                                 'threshold': '' if thr is None else f"{thr:g}",
+                                 'minutes': '' if mins is None else str(mins)})
+        extra_high.append(row)
+    conn.close()
     with _HEALTH_LOCK:
         health = dict(_POLL_HEALTH)
     return render_template('alert_settings.html', settings=settings,
                            alert_state=alert_state, gmail_pw_set=bool(_get_gmail_password()),
-                           poll_health=health)
+                           poll_health=health, extra_high=extra_high,
+                           extra_high_on=bool(rules), alert_window_min=ALERT_WINDOW_MIN)
 
 
 # ── Govee CSV Import ──────────────────────────────────────────────────────────

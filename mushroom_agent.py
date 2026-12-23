@@ -51,6 +51,7 @@ from species_targets import match_name as _match_name, normalized_keys as _norma
 from env_window import (ALERT_WINDOW_MIN, failed_spans as _failed_spans,   # B-030
                         parse_ts as _parse_ts, plausible as _plausible,
                         INCUBATION_TEMP_MARGIN_F)                          # B-031
+from reminders import reminders_due as _reminders_due              # B-034
 from species_targets import (timeline_index as _timeline_index,   # B-017
                              species_ranges as _species_ranges,
                              species_db_rows as _species_db_rows)
@@ -203,6 +204,10 @@ meaningful context to a batch-level observation (e.g. 'Contam rate is improving 
 but still above the Phase 1 <15% gate due by July 15'). Keep roadmap comments \
 brief and action-oriented. \
 
+REMINDERS — 'reminders_today' lists notes the grower set for today. Copy each \
+one, unchanged, into the "reminders" output list and mention them in the \
+summary. Do not make them attention_required items and do not add your own.
+
 Output format — return JSON only, no preamble:
 {
   "briefing_date": "YYYY-MM-DD",
@@ -229,6 +234,7 @@ Output format — return JSON only, no preamble:
     }
   ],
   "pattern_observations": ["str"],
+  "reminders": ["str"],
   "summary": "str"
 }"""
 
@@ -860,6 +866,7 @@ def get_snapshot(conn) -> dict:
         'recent_retired_flushes':       recent_retired_flushes,
         'env_flags':                    env_flags,
         'contamination_recent':         contamination,
+        'reminders_today':              _reminders_due(),          # B-034
         'historical_averages':          historical,
         'upstream_pipeline': {
             'slant_alerts':    slant_alerts,
@@ -1018,6 +1025,8 @@ def run_briefing(triggered_by: str = 'scheduler') -> dict:
         snapshot = get_snapshot(conn)
         result   = call_claude(snapshot)
         result.setdefault('briefing_date', str(date.today()))
+        # B-034: the file is the source; the stored briefing lists exactly its rows
+        result['reminders'] = list(snapshot.get('reminders_today') or [])
         save_briefing(conn, result['briefing_date'], result, triggered_by)
         logger.info(
             "Briefing generated for %s — %d items (%d critical), triggered_by=%s",

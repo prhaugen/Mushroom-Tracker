@@ -48,6 +48,55 @@
   </form>
 </div>
 
+{# B-034: optional extra high-temperature alert per chamber (e.g. a setpoint trial) #}
+<div class="card mb-16">
+  <div class="card-head" style="margin-bottom:10px">
+    <span class="card-title">Extra high-temperature alerts</span>
+    <span style="font-size:11px;color:var(--text-muted)">{{ 'on' if extra_high_on else 'all off' }}</span>
+  </div>
+  <div style="font-size:13px;color:var(--text-muted);margin-bottom:12px;line-height:1.6">
+    Optional. Warns when every reading of one sensor stays <b>at or above</b> the temperature
+    for the whole window. Room air and block-surface sensors are set separately; a sensor is
+    block-surface when its placement on the
+    <a href="{{ url_for('govee_setup') }}" style="color:var(--blue)">Govee sensor page</a>
+    says so. Leave the temperature blank to turn one off. Window blank = {{ alert_window_min }} min.
+  </div>
+  {% if extra_high %}
+  <form method="POST" action="{{ url_for('alert_settings') }}">
+    {% for ch in extra_high %}
+    <div style="padding:10px 0;border-top:1px solid var(--border-muted)">
+      <div class="fw-600" style="margin-bottom:6px">{{ ch.name }}</div>
+      {% for k in ch.kinds %}
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:6px;font-size:14px">
+        <span style="min-width:110px">{{ k.label | capitalize }}</span>
+        <span>&ge;</span>
+        <input type="number" inputmode="decimal" step="0.1" name="{{ k.f_key }}" value="{{ k.threshold }}"
+               placeholder="off" aria-label="{{ ch.name }} {{ k.label }} °F" style="width:80px">
+        <span>°F for</span>
+        <input type="number" inputmode="numeric" step="1" min="30" max="1440" name="{{ k.m_key }}"
+               value="{{ k.minutes }}" placeholder="{{ alert_window_min }}"
+               aria-label="{{ ch.name }} {{ k.label }} minutes" style="width:80px">
+        <span>min</span>
+      </div>
+      {% if k.kind == 'block' and k.threshold and not ch.block_sensors %}
+      <div style="font-size:12px;color:var(--amber);margin-bottom:6px">No block-surface sensor is mapped to this chamber yet.</div>
+      {% endif %}
+      {% endfor %}
+      {% if ch.block_sensors %}
+      <div class="td-m" style="font-size:12px">Block surface: {{ ch.block_sensors | join(', ') }}</div>
+      {% endif %}
+    </div>
+    {% endfor %}
+    <div class="form-actions" style="gap:10px">
+      <button type="submit" name="action" value="extra_high_save" class="btn btn-primary">Save</button>
+      {% if extra_high_on %}
+      <button type="submit" name="action" value="extra_high_off" class="btn btn-ghost">Turn all off</button>
+      {% endif %}
+    </div>
+  </form>
+  {% endif %}
+</div>
+
 <div class="card mb-16">
   <div class="card-head" style="margin-bottom:14px">
     <span class="card-title">How alerts work</span>
