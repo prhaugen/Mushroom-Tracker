@@ -125,7 +125,7 @@ SPECIES_TIMELINES = {
         "days_to_pin":       (7, 14),
         "days_to_harvest":   (5, 10),
         "target_be_pct":     (30, 70),
-        "colonization_temp_f":  (65, 75),
+        "colonization_temp_f":  (68, 77),  # 2026-12-22: was 65-75; A. aegerita mycelial optimum ~25 C / 77 F (Zervakis et al. 2001), applied to blocks = estimated
         "fruiting_temp_f":      (55, 65),
         "fruiting_humidity_rh": (85, 95),
         "fruiting_co2_ppm":     (400, 800),

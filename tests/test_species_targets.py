@@ -127,6 +127,17 @@ class TestResolveTargets(unittest.TestCase):
         t = resolve_targets("Test Cap", None, [sp_row("Test Cap", (60, 64), (80, 90), (55, 75))])
         self.assertEqual(t["colonization_target_temp_f"], 65.0)   # exactly 20: allowed
 
+    def test_pioppino_colonization_68_77_is_used(self):
+        # A-0060: built-in pioppino colonizing range is 68-77 F (9 F wide, under MAX_RANGE_F).
+        from agent_config import SPECIES_TIMELINES
+        self.assertEqual(SPECIES_TIMELINES["pioppino"]["colonization_temp_f"], (68, 77))
+        self.assertEqual(SPECIES_TIMELINES["pioppino"]["fruiting_temp_f"], (55, 65))
+        self.assertFalse(species_targets._too_wide(68, 77))
+        t = resolve_targets("Velvet Pioppino")
+        self.assertEqual(t["colonization_target_temp_f"], 72.5)
+        self.assertEqual(t["colonization_source"], "agent_config")
+        self.assertFalse(t["colonization_range_too_wide"])
+
     def test_timeline_without_colonization_falls_to_species_db(self):
         fake = {"test cap": {"fruiting_temp_f": (60, 64), "fruiting_humidity_rh": (80, 90)}}
         with mock.patch.dict(species_targets.SPECIES_TIMELINES, fake):
@@ -163,7 +174,7 @@ class TestResolveTargets(unittest.TestCase):
             "Lion's Mane":     (66.0, 90.0, "species", 72.0),
             "Lions Mane":      (66.0, 90.0, "species", 72.0),
             "Reishi":          (80.0, 90.0, "species", 80.0),
-            "Velvet Pioppino": (60.0, 90.0, "species", 70.0),
+            "Velvet Pioppino": (60.0, 90.0, "species", 72.5),   # pioppino colonizing 68-77 (A-0060)
         }
         for name, exp in expected.items():
             self.assertEqual(key(resolve_targets(name, CHAMBER, A0028)), exp, name)
@@ -297,8 +308,8 @@ class TestQuickNewBlockTargets(QuickEntryBase):
 
     def test_word_match_named_in_confirmation_and_log(self):
         row, values, html = self.new_block("VP")
-        self.assertEqual(row, (60.0, 90.0, "species", 70.0))
-        self.assertIn("Targets 60 F / 90 % RH (species: matched 'pioppino'), colonizing 70 F", html)
+        self.assertEqual(row, (60.0, 90.0, "species", 72.5))
+        self.assertIn("Targets 60 F / 90 % RH (species: matched 'pioppino'), colonizing 72.5 F", html)
         self.assertEqual((values["targets"]["species_match"], values["targets"]["species_match_type"],
                           values["targets"]["species_match_from"]), ("pioppino", "word", "agent_config"))
         self.assertEqual(values["targets"]["colonization_source"], "agent_config")
